@@ -152,6 +152,17 @@ fn to_inbound(raw: &WhatsAppInbound) -> Option<Inbound> {
     })
 }
 
+/// WhatsApp group quote/reaction metadata needs the full participant JID.
+/// The domain keeps the verified sender compact; only this transport boundary
+/// expands it, and the model never sees or chooses this value.
+fn group_participant_jid(chat: &str, sender: &str) -> String {
+    if chat.ends_with("@g.us") && !sender.contains('@') {
+        format!("{sender}@s.whatsapp.net")
+    } else {
+        sender.to_owned()
+    }
+}
+
 fn text_payload(request: &SendRequest) -> PortResult<String> {
     let payload = TextPayload {
         text: request.text.clone(),
@@ -178,7 +189,7 @@ fn reply_payload(
     let payload = ReplyPayload {
         text: request.text.clone(),
         reply_to_id: target.message.as_str().to_owned(),
-        reply_to_sender: target.sender.as_str().to_owned(),
+        reply_to_sender: group_participant_jid(request.chat.as_str(), target.sender.as_str()),
         mentions: request
             .mentions
             .iter()
@@ -240,12 +251,13 @@ impl MessageSink for WhatsAppTransport {
                 .iter()
                 .map(|sender| sender.as_str().to_owned())
                 .collect();
+            let reply_sender = group_participant_jid(request.chat.as_str(), target.sender.as_str());
             let wa_id = self
                 .bridge
                 .send_reply_mentioned(
                     request.chat.as_str(),
                     target.message.as_str(),
-                    target.sender.as_str(),
+                    &reply_sender,
                     &request.text,
                     &mentions,
                 )
@@ -271,11 +283,15 @@ impl MessageSink for WhatsAppTransport {
 #[async_trait]
 impl ReactionSink for WhatsAppTransport {
     async fn react(&self, request: &ReactionRequest) -> PortResult<()> {
+        let sender = request
+            .sender
+            .as_ref()
+            .map(|sender| group_participant_jid(request.chat.as_str(), sender.as_str()));
         self.bridge
             .send_reaction(
                 request.chat.as_str(),
                 request.target.as_str(),
-                request.sender.as_ref().map(|sender| sender.as_str()),
+                sender.as_deref(),
                 &request.emoji,
                 request.target_is_from_me,
             )
@@ -405,6 +421,41 @@ mod tests {
                 is_view_once: false,
             },
         }
+    }
+
+    #[test]
+    fn group_participant_jid_expands_only_bare_group_senders() {
+        let group = "120363414161396572@g.us";
+        assert_eq!(
+            group_participant_jid(group, "2348106356842"),
+            "2348106356842@s.whatsapp.net"
+        );
+        assert_eq!(
+            group_participant_jid(group, "2348106356842@s.whatsapp.net"),
+            "2348106356842@s.whatsapp.net"
+        );
+        assert_eq!(
+            group_participant_jid("2349127019076@s.whatsapp.net", "2348106356842"),
+            "2348106356842"
+        );
+    }
+
+    #[test]
+    fn reply_payload_uses_full_group_participant_jid() {
+        let request = SendRequest {
+            chat: ChatId::try_new("120363414161396572@g.us").expect("valid chat"),
+            text: "Answer".to_owned(),
+            mentions: Vec::new(),
+            preview: None,
+            reply_to: Some(wa_domain::model::ReplyTarget {
+                message: wa_domain::model::MessageId::try_new("MSG-1").expect("valid id"),
+                sender: wa_domain::model::SenderId::try_new("2348106356842").expect("valid sender"),
+            }),
+        };
+        let target = request.reply_to.as_ref().expect("reply target");
+        let payload = reply_payload(&request, target).expect("payload");
+        let value: serde_json::Value = serde_json::from_str(&payload).expect("json");
+        assert_eq!(value["reply_to_sender"], "2348106356842@s.whatsapp.net");
     }
 
     #[test]

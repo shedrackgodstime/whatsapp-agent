@@ -152,6 +152,9 @@ say so explicitly.
   and is never sourced from group text.
 
 ### Changed
+- WhatsApp group quote replies and reactions now send the full participant JID
+  at the transport boundary. The model still sees only the compact verified
+  sender, and outbound quotes still target only the current inbound message.
 - Bare WhatsApp presence pings such as `?` and `Hey?` are no longer swallowed by
   repeated-text suppression. The driver gives one fresh, forward-moving reply,
   and compaction no longer records a greeting as the student's last answer.
