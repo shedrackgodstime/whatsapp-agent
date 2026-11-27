@@ -7,6 +7,9 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0039 carries binder-owned typed evidence with each `ObservedEvent`, so
+  exact operator command payloads reach the authority step without raw text,
+  a wider content schema, or a model-resolved evidence ref.
 - ADR-0038 binds moderation approvals to the current turn's opaque message or
   actor ref, and carries that target in the bound state mutation. No raw identity
   enters the approval or model-facing action.
