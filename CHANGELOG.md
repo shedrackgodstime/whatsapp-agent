@@ -7,6 +7,12 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0036 amends the redesign cutover: Phases 2–7 become one replacement-first
+  clean-cutover track, the final codebase has one typed path, config schema v5
+  replaces `[redesign]` flags with a single `tutor_enabled` kill switch, and
+  legacy deletion happens only after the parity gate. Contract §14, migration
+  plan, validation runbook, and ADR index now agree; no runtime behavior changed
+  in this commit.
 - Phase 1 typed observation foundation, with no live behavior change:
   `wa-domain` now owns opaque refs, trust labels, capability/control/discourse
   types, typed observations and trace headers; `wa-whatsapp` maps the real

@@ -6,7 +6,9 @@ a new numbered record. A status note may point to the record that replaced a mec
 Status note: ADR-0017 and the early `live_observe` precedent describe initial
 linked-device bring-up. ADR-0033 supersedes that validation mechanism: redesign
 work observes the one running bridge, never a second session, fresh link, or
-unlink.
+unlink. ADR-0036 supersedes the Phase 7 five-flag rollout in ADR-0033/0034 and
+contract §14: the final cutover has one `tutor_enabled` kill switch and no legacy
+fallback.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -45,3 +47,4 @@ unlink.
 | [0033](0033-observation-action-architecture.md) | Observation-action architecture for the WhatsApp tutor | Accepted (target rebuild; implementation path in `docs/redesign/`) |
 | [0034](0034-redesign-flag-dependency-semantics.md) | Redesign flag dependency semantics | Accepted (clarifies 0033 contract §14) |
 | [0035](0035-typed-observation-persistence.md) | Typed observation and trace persistence | Accepted (Phase 1 store and gate) |
+| [0036](0036-clean-cutover-and-legacy-retirement.md) | Clean cutover and legacy retirement | Accepted (amends Phases 2–7; schema v5) |

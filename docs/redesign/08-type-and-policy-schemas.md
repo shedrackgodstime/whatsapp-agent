@@ -690,7 +690,7 @@ TraceAttempt {
 | `resolve_referent` result | deterministic referent resolver | nobody | working-set builder, driver, trace |
 | `ControlCommand` parse | deterministic control parser | nobody | use case; never the driver |
 | approval state/fingerprint | `wa-agent` use case | consume exactly once at execution | `wa-state`, `wa-web`, validator, trace |
-| `[redesign]` flag flip | operator via local config or admin API | configuration watcher / admin handler | phase gates, audit event |
+| `tutor_enabled` kill switch | operator via local config or authenticated admin API | configuration watcher / admin handler | outbound gate, audit event |
 | `TutorAction` | one `TutorDriver` | nobody | validator |
 | `ValidationResult` | deterministic validator | nobody | binder, trace |
 | `BoundAction` | binder | nobody | outbound sink |
@@ -707,59 +707,51 @@ TraceAttempt {
   projection.
 - Fixtures keep sequence order and trust labels. They do not carry token values.
 
-## 14. Kill switch and rollout flags
+## 14. Kill switch and clean cutover
 
-No WhatsApp message can flip a flag.
+No WhatsApp message can flip the kill switch. ADR-0036 supersedes the five phase
+flags in this section; ADR-0033 and ADR-0034 remain the historical semantics for
+the earlier shadow-only work.
 
-Config schema v4 adds:
+Config schema v5 replaces `[redesign]` with:
 
 ```toml
-[redesign]
-observation = "legacy" | "shadow" | "active"
-memory = "legacy" | "shadow" | "active"
-actions = "legacy" | "shadow" | "active"
-driver = "legacy" | "shadow" | "active"
-trace = "legacy" | "shadow" | "active"
+schema_version = 5
+tutor_enabled = true
 presence_fresh_line_window_secs = 900
 presence_ping_confidence_threshold = 80
 ```
 
 Rules:
 
-- Flags are local config or authenticated admin API only; hot-reloadable without
-  restarting the bridge. The admin flip is
-  `POST /admin/redesign/flags` with bearer auth, an operator-only reason string,
-  and an audit event `redesign.flags.changed` containing old/new flags, actor,
-  reason, and resulting cascade.
-- `legacy` runs the current path. `shadow` computes typed artifacts with no side
-  effects. `active` uses the typed path for the phase's responsibility.
-- `shadow` may be enabled for any phase regardless of earlier phase state; its
-  artifacts may be incomplete and the trace must record which earlier phases were
-  not `active` (ADR-0034).
-- Setting a phase to `active` requires all earlier phases to be `active`; an
-  invalid reload is rejected with `redesign.flags.rejected` and changes nothing.
-- Flipping an earlier phase back to `legacy` cascades all later phases, whether
-  `shadow` or `active`, to `legacy` in the same reload. No later phase computes on
-  a legacy foundation.
-- Already enqueued jobs are allowed to drain; no new bound action is admitted
-  after a flip to `legacy`.
-- Consumed approvals remain consumed; pending approvals are revalidated under the
-  active gate at execution time.
+- `tutor_enabled` is local config or the authenticated admin plane only;
+  hot-reloadable without restarting the bridge. A flip emits an audit event
+  `tutor.enabled.changed` containing old/new value, actor, reason, and approval
+  state at flip time. An invalid reload is rejected and changes nothing.
+- `true` admits typed `BoundAction`s through the validator. `false` denies all
+  outbound side effects, including enqueued work, and does **not** restore a
+  legacy path, a prompt patch fallback, or a side-effect-free shadow path that
+  later persists.
+- Enqueued work remains durable and traceable under `false`; nothing is sent
+  until the typed gate is re-enabled. Consumed approvals remain consumed; pending
+  approvals are revalidated under the active gate at execution time.
 - Migrations are forward-only with nullable/defaulted new columns; rollback is a
-  behavior flag flip, not a schema rewind.
-- Only the operator flips flags, through local config or the authenticated admin
-  route. The driver and WhatsApp chat cannot request a flag change.
+  kill-switch flip, not a schema rewind and not a return to legacy behavior.
+- Only the operator changes the kill switch, through local config or the
+  authenticated admin plane. The driver, model, and WhatsApp chat cannot request
+  a change.
 - The bare-ping grammar produces a typed `DiscourseSignal` with explicit confidence
   and a fixed canonical form set; it is not a prompt wordlist or an open token
   matcher. It is replay-tested against the bare-ping fixtures and never makes
   prose containing `?` into a presence ping. Changing the confidence threshold or
   window requires replay evidence; changing the grammar or `DiscourseSignal`
   requires a new ADR.
-- A temporary rollback must be documented within 24 hours and removed within 72
+- A temporary disable must be documented within 24 hours and removed within 72
   hours unless a new ADR extends it.
-- A clean observation window means at least 24 hours **and** 50 real inbound
-  sequences, zero critical invariant failures, complete traces for every
-  sequence, and no unexplained text divergence.
+- Final deployment evidence means at least 24 hours **and** 50 real inbound
+  sequences after the cutover, zero critical invariant failures, complete traces
+  for every sequence, and no unexplained divergence. Deployment is separately
+  authorized; validation never sends a WhatsApp message.
 
 ## 15. Stop rule
 

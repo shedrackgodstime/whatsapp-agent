@@ -2,7 +2,9 @@
 
 This is the only approved implementation sequence for the redesign. Each phase
 must be complete and green before the next begins. No phase may remove a safety
-guarantee to make a behavior appear fixed.
+guarantee to make a behavior appear fixed. ADR-0036 amends Phases 2–7 into one
+replacement-first clean-cutover track; the phase map below reflects that
+amendment.
 
 The live process stays on the current build until a phase passes its gate. We do
 not restart for experiments. We do not run a second bridge. We do not send test
@@ -11,12 +13,14 @@ WhatsApp messages.
 ## Governing rules
 
 1. Add the typed structure first.
-2. Keep the old path as the live path until the new path has parity evidence.
-3. Shadow the new path against recorded/real observations; compare actions and
-   traces, not just final text.
+2. Keep the old path non-authoritative until the new path has parity evidence,
+   then delete it in the same cutover that makes the typed path authoritative.
+3. Shadow and replay the new path against recorded/real observations; compare
+   actions and traces, not just final text.
 4. Remove a heuristic only after its missing structure is proven present.
 5. Every phase ends with a replayable trace and a changelog entry.
-6. Temporary rollback is allowed to protect the group, never as the final fix.
+6. A temporary `tutor_enabled = false` protects the group; it is never a return
+   to legacy behavior and never a permanent fix.
 
 ## Phase map
 
@@ -24,13 +28,16 @@ WhatsApp messages.
 |---|---|---|---|
 | 0 | Written contract accepted | none | docs committed and pushed |
 | 1 | Typed observation foundation | none | all recorded scenarios produce typed observations; safety invariants unchanged |
-| 2 | Typed memory and evidence | none behind gate | old summary path still works; projection preserves typed facts |
-| 3 | Typed action union | none behind gate | old `TurnOutcome` adapter passes all existing contract tests |
-| 4 | Deterministic validation and binding | none behind gate | model cannot reach raw ids/approvals in any test |
-| 5 | Authority-led driver | opt-in shadow only | msg 113/422-style referent cases resolve correctly in replay |
-| 6 | Durable trace and lifecycle observations | opt-in shadow only | one trace per inbound sequence, including silence and failures |
-| 7 | Heuristic retirement | controlled in-place rollout | removed patches have direct typed replacements |
+| 2 | Typed memory and evidence | none | old summary path still works; projection preserves typed facts |
+| 3 | Typed action union | none | old `TurnOutcome` adapter passes all existing contract tests |
+| 4 | Deterministic validation and binding | none | model cannot reach raw ids/approvals in any test |
+| 5 | Authority-led driver | none until cutover | msg 113/422-style referent cases resolve correctly in replay |
+| 6 | Durable trace and lifecycle observations | none until cutover | one trace per inbound sequence, including silence and failures |
+| 7 | Clean cutover and legacy retirement | typed path authoritative; legacy deleted | parity gate passed; config schema v5; zero legacy paths |
 | 8 | Contract completion | final | no remaining prose-as-state; docs and code agree |
+
+ADR-0036 governs Phases 2–7 as one track: no new feature logic is added to a
+legacy module, and legacy deletion occurs only after the full parity gate passes.
 
 ---
 
@@ -327,50 +334,63 @@ not implement a looser draft.
 
 ---
 
-## Phase 7 — Heuristic retirement and controlled rollout
+## Phase 7 — Clean cutover and legacy retirement
 
 ### Goal
 
-Replace the old live path without a behavioral cliff.
+Make the typed path the only path without a behavioral cliff or a permanent
+fallback. ADR-0036 supersedes the five-phase flag rollout in this section.
 
 ### Order
 
-1. Set `[redesign].observation = "shadow"` and other phases `legacy`.
-2. Set memory to `shadow`, then actions to `shadow`, then driver to `shadow`.
-3. Compare traces and outcomes across real traffic observations.
-4. Enable phases to `active` in dependency order: observation → memory → actions →
-   validator/binder → driver → trace.
-5. Keep the legacy driver available until the clean observation window is reached.
-6. Remove one heuristic at a time only when its replacement has replay evidence.
+1. Finish typed memory, actions, validator/binder, authority-led driver, and
+   trace lifecycle. Until this phase's gate passes, the legacy path remains the
+   live path and no new feature logic is added to it.
+2. Replay every recorded scenario in the parity gate: msg 112/113 and 359/422
+   referent cases, bare ping and its window limit, `/react 👍` versus
+   `/react to this`, reaction/edit/revoke/receipt/media, presence, outbound
+   status, approval binding, moderation approval, chat allowlisting, and
+   WhatsApp-native presentation.
+3. Prove the firewall: no raw chat, message, actor, JID, media byte, provider
+   JSON, approval id, permission, or bridge op appears in a model-visible
+   fixture, prompt snapshot, or trace projection. The 08:14 WAT capability
+   answer stays untouched as an audit probe.
+4. In the same change, delete the `Inbound` port/mapper, prompt-patched text
+   handling, old control parser/task classifier, old capability prose
+   projection, compatibility adapter, `[redesign]` flags, and every fallback
+   branch. Config moves to schema v5 with one trusted `tutor_enabled` boolean.
+5. `tutor_enabled = false` denies outbound side effects; it does not restore
+   legacy behavior and does not permit WhatsApp chat to change the setting.
+6. Run all gates and attach the replay report to the final changelog entry.
+   Deployment of the cutover is a separate, explicitly authorized operator
+   action; this phase does not restart, unlink, or probe the live bridge.
 
-The five phase-scoped flags, authorized flippers, hot-reload behavior, in-flight
-job handling, forward-only migration rule, clean-window definition, and 72-hour
-temporary rollback limit are normative in
-[08 §14](08-type-and-policy-schemas.md). Shadow may be enabled ahead of earlier
-phases because it has no side effect; `active` requires all earlier phases
-`active`, and rollback cascades every later phase to `legacy` (ADR-0034). No
-WhatsApp message can flip a flag.
+The kill-switch, forward-only migration rule, final deployment evidence, and
+72-hour temporary disable limit are normative in
+[08 §14](08-type-and-policy-schemas.md). No WhatsApp message can change the kill
+switch (ADR-0036).
 
-### Rollout constraints
+### Cutover constraints
 
-- One bridge process only; the flags take effect in that process without a bridge
-  restart.
+- One bridge process only; no bridge restart or second session for validation.
 - Never unlink and never create a second linked session for validation.
 - No systemd install from this redesign.
 - No test WhatsApp messages.
-- If a regression appears, flip the affected phase to `legacy`, preserve the
-  trace, document it within 24 hours, and fix the structure; do not patch the old
-  prompt permanently.
+- If a regression appears, set `tutor_enabled = false`, preserve the trace and
+  approval state, document it within 24 hours, and fix the typed structure; do
+  not patch the old prompt permanently. Remove the temporary disable record
+  within 72 hours unless a new ADR extends it.
 
 ### Exit gate
 
 - All safety invariants from
   [01 — Improvement charter](01-charter.md) §Non-negotiables hold.
 - No removed heuristic is needed to recover a lost typed fact.
-- Clean-window evidence is met: at least 24 hours and 50 real inbound sequences,
-  zero critical invariant failures, complete traces, no unexplained divergence.
-- Live observation window is documented in a live-proof note signed off by the
-  operator.
+- Replay parity is complete with zero unexplained divergence.
+- Config validates only at schema v5; no `[redesign]` flags or fallback branches
+  remain in code, config, or docs that describe the current design.
+- Final deployment evidence is recorded in a live-proof note signed off by the
+  operator after explicit authorization; validation sends no WhatsApp message.
 
 ---
 
@@ -378,7 +398,8 @@ WhatsApp message can flip a flag.
 
 The redesign is complete only when:
 
-- code matches this plan, [08](08-type-and-policy-schemas.md), and ADR-0033;
+- code matches this plan, [08](08-type-and-policy-schemas.md), ADR-0033, and the
+  clean-cutover amendment in ADR-0036;
 - stale prompt/skill/tool-catalog copies are removed or generated from one typed
   source;
 - no open deviations remain; any discovered mid-flight decision was written as a

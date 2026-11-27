@@ -173,20 +173,23 @@ Forbidden live validation:
 
 ### Live observation record
 
-For each phase rollout, write a `docs/live-proof-observation-action-*.md` with:
+For the clean-cutover rollout and any later deployment pause, write a
+`docs/live-proof-observation-action-*.md` with:
 
 - commit hash and build features;
 - process id and bridge identity confirmation;
 - health/ready status;
-- observation window and phase-flag states from `[redesign]`;
+- observation window and `tutor_enabled` state at start and end; no `[redesign]`
+  flags remain;
 - sequences observed;
-- traces attached, including mode `Shadow` or `Live`;
+- traces attached, including mode `Shadow` or `Live` from replay evidence;
 - clean-window evidence: at least 24 hours and 50 real inbound sequences, zero
   critical invariant failures, 100% trace completeness, no unexplained divergence;
 - safety invariant checklist;
 - regressions found;
-- kill-switch flips, in-flight job handling, and approval state at flip time;
-- decision: keep, pause, or roll back, with operator sign-off.
+- kill-switch flips, paused durable work, and approval state at flip time;
+- decision: keep or pause with operator sign-off. Deployment pause is not a
+  legacy rollback.
 
 ## 6. Non-regression checklist
 
@@ -241,20 +244,21 @@ Track these across phases:
 
 If a regression appears:
 
-1. flip the affected `[redesign]` phase to `legacy`; let enqueued jobs drain;
-2. preserve the trace, flag state, approval state, and observation window;
-3. document the rollback within 24 hours;
+1. set `tutor_enabled = false`; no outbound side effect is admitted and no work
+   is routed to a legacy path;
+2. preserve the trace, kill-switch state, approval state, and observation window;
+3. document the pause within 24 hours;
 4. write the failure as a typed gap: which observation, action, policy, or binding
    was missing?
 5. add a failing test/replay case;
 6. fix the structure through a new ADR if any boundary changed;
 7. rerun all gates;
 8. re-enable only after a clean observation window;
-9. remove the temporary rollback record within 72 hours or supersede the limit
-   with a new ADR.
+9. remove the temporary pause record within 72 hours or supersede the limit with
+   a new ADR.
 
-We do not restore a prompt patch as the permanent answer. Temporary rollback is a
-safety action, not a design decision.
+We do not restore a prompt patch or a legacy path as the permanent answer. A
+temporary pause is a safety action, not a design decision.
 
 ## 9. Final acceptance
 
