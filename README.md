@@ -83,6 +83,13 @@ shell tool is deliberately absent. Non-operators get generic capability talk and
 cannot make the model list internal tools or claim permissions it does not have
 (ADR-0029, ADR-0030).
 
+Replies use WhatsApp-native formatting, not pasted Markdown: single `*bold*`,
+`_italic_`, `~strike~`, triple-backtick blocks, inline backticks, and
+line-leading list or quote markers. The model is prompted for that syntax and a
+pure outbound presentation layer normalizes common Markdown before any send.
+Code blocks stay literal, every message still reads as plain text on older
+clients, and formatting never influences targets or permissions (ADR-0031).
+
 Lessons are driven by `config/topics.json`. Each row carries a destination chat,
 an RFC 3339 `scheduled_for`, and a trusted brief; the scheduler opens due rows
 and the model writes the tutorial from the brief and local skills. Dated rows are

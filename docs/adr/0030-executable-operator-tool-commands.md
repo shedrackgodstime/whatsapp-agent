@@ -1,6 +1,6 @@
 # 0030 — Executable operator tool commands
 
-- Status: Accepted
+- Status: Accepted (response presentation refined by [0031](0031-outbound-whatsapp-native-presentation.md))
 - Date: 2026-11-27
 - Builds on: [0025](0025-tutor-session-driver.md), [0027](0027-whatsapp-capability-projection.md), [0028](0028-deterministic-chat-audit.md), [0029](0029-capability-conversation.md)
 

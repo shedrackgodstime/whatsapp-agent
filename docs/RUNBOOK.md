@@ -141,6 +141,22 @@ audited as `control.search.failed` or `control.fetch.failed` and returned as a
 bounded unavailability reply, without provider error detail. Observe real group
 traffic; do not send a test command just to prove the path.
 
+### Response formatting
+
+WhatsApp renders formatting from literal markers in the text. The bridge sends
+plain text, so every outbound reply is normalized before the send call
+(ADR-0031). The supported forms are `*bold*`, `_italic_`, `~strike~`,
+three-backtick monospace blocks, one-backtick inline code, and line-leading
+`- `, `1. `, or `> ` for lists and quotes. Raw URLs auto-link; use
+`label: https://...` instead of `[label](url)`.
+
+The model prompt asks for that syntax directly. A pure domain converter catches
+common Markdown such as `**bold**`, `~~strike~~`, `# headings`, and labelled
+links, while preserving code spans and fenced blocks exactly. Deterministic
+reports use native markers too. Inbound group text is never rewritten and
+formatting never changes a target, approval, or permission. Rendering is
+best-effort across app versions, so messages remain readable as plain text.
+
 ## Live transport
 
 Build with `cargo build --release -p wa-app --features live` and set `[whatsapp]`

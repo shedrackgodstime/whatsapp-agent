@@ -74,6 +74,23 @@ system prompt, never treated as a command, and never allowed to name a tool.
   edits/deletes, pin/mute/archive, status, polls, locations, and contact cards
   stay on the operator side or behind the token-gated local control plane.
 
+## Outbound presentation
+
+- WhatsApp renders formatting from literal markers in the text body; the bridge
+  sends plain text and attaches quotes separately. There is no outbound styling
+  field to set (ADR-0031).
+- Every string that can leave the process passes through
+  `presentation::whatsapp_text` at the `wa-agent` send boundary. Common Markdown
+  becomes WhatsApp-native syntax: `**`/`__` → `*`, `~~` → `~`, headings → bold
+  lines, and `[label](url)` → `label: URL`. Code spans and fenced blocks are
+  preserved verbatim.
+- The model prompt also requires native syntax and forbids Markdown bold,
+  double tildes, headings, tables, and labelled links. This prevents correct
+  answers from arriving as pasted Markdown.
+- Presentation never rewrites inbound group text and never derives a chat,
+  message, sender, approval, permission, or target from formatted content.
+  Formatting is cosmetic and bounded; it cannot change a security decision.
+
 ## WhatsApp capability projection
 
 - `CapabilityContext` is trusted runtime data, assembled by `wa-agent` from the

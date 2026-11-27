@@ -38,8 +38,8 @@ chooses implementations.
 
 | Crate | Owns | Must never own |
 |---|---|---|
-| `wa-domain` | driver/session types, `TurnOutcome`, policy rules, port traits | IO, framework types, env vars |
-| `wa-agent` | driver host: screen → drive → act → audit | provider calls, SQL, HTTP, JIDs internals |
+| `wa-domain` | driver/session types, `TurnOutcome`, policy rules, outbound presentation, port traits | IO, framework types, env vars |
+| `wa-agent` | driver host: screen → drive → present → act → audit | provider calls, SQL, HTTP, JIDs internals |
 | `wa-config` | file/env loading, hot reload, trusted instruction and lesson-plan files | policy decisions |
 | `wa-state` | schema, migrations, session events, queries | business rules |
 | `wa-llm` | model turns, typed tool schemas, bounded step loop | transport, storage, policy |

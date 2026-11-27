@@ -540,6 +540,31 @@ async fn reply_is_bound_to_the_exact_inbound_message() {
 }
 
 #[tokio::test]
+async fn outbound_model_text_is_rendered_as_whatsapp_native_formatting() {
+    let (agent, transport, _) = agent_with(ScriptedDriver::reply(
+        "**Xylem** moves water.\n\n## Key point\n\n- **Step 1**: root uptake\n- Step 2: upward flow\n\nSee [JAMB](https://example.org/syllabus).",
+    ));
+    agent
+        .handle(inbound_with_id(
+            "Which tissue carries water?",
+            "fmt-message",
+        ))
+        .await
+        .expect("handle");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    let text = &sent[0].text;
+    assert!(text.starts_with("*Xylem* moves water."));
+    assert!(text.contains("*Key point*"));
+    assert!(text.contains("- *Step 1*: root uptake"));
+    assert!(text.contains("JAMB: https://example.org/syllabus"));
+    assert!(!text.contains("**"));
+    assert!(!text.contains("## "));
+    assert!(!text.contains("[JAMB]"));
+}
+
+#[tokio::test]
 async fn reaction_is_bound_to_the_current_message_and_audited() {
     let (agent, transport, state) = agent_with(ScriptedDriver::with_outcomes(vec![TurnOutcome {
         text: None,
@@ -875,9 +900,9 @@ async fn authorized_chat_audit_is_deterministic_quote_bound_and_sanitized() {
     let sent = transport.sent();
     assert_eq!(sent.len(), 1);
     let report = &sent[0].text;
-    assert!(report.starts_with("AUDIT — deterministic status"));
-    assert!(report.contains("Capabilities:"));
-    assert!(report.contains("Try saying:"));
+    assert!(report.starts_with("*AUDIT* — deterministic status"));
+    assert!(report.contains("*Capabilities*"));
+    assert!(report.contains("*Try saying*"));
     assert!(report.contains("react 👍 to my last message"));
     assert!(report.chars().count() < 4000);
     assert!(!report.contains("secret-job"));
@@ -941,7 +966,7 @@ async fn authorized_tools_command_lists_the_trusted_catalog_without_a_model_call
     let sent = transport.sent();
     assert_eq!(sent.len(), 1);
     let report = &sent[0].text;
-    assert!(report.starts_with("TOOLS — trusted capability catalog"));
+    assert!(report.starts_with("*TOOLS* — trusted capability catalog"));
     for tool in [
         "web_search",
         "fetch_url",
@@ -954,7 +979,7 @@ async fn authorized_tools_command_lists_the_trusted_catalog_without_a_model_call
         assert!(report.contains(tool), "missing {tool}");
     }
     assert!(report.contains("no shell or arbitrary local commands"));
-    assert!(report.contains("Operator commands:"));
+    assert!(report.contains("*Operator commands*"));
     assert!(report.contains("/audit [N]"));
     assert!(report.contains("/capabilities"));
     assert!(!report.contains("driver must not run"));

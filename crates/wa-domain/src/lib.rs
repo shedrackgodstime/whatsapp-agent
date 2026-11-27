@@ -9,5 +9,6 @@ pub mod fakes;
 pub mod model;
 pub mod policy;
 pub mod ports;
+pub mod presentation;
 
 pub use error::{DomainError, DomainResult, PortError, PortResult};

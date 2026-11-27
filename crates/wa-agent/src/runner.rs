@@ -29,6 +29,7 @@ use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
     MessageSink, ReactionSink, ScheduleSink, SkillSource, StateRepository, TutorDriver,
 };
+use wa_domain::presentation::whatsapp_text;
 
 use crate::error::AgentError;
 use crate::rate_limit::RateLimitTable;
@@ -409,19 +410,19 @@ impl Agent {
             ControlCommand::Audit { limit } => {
                 let audit = self.state.list_audit(limit).await?;
                 let report = audit_report(limit, topic, session, &audit);
-                let body = bounded(report, MAX_REPLY_CHARS)
+                let body = present(report, MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("audit report produced empty text".into()))?;
                 let detail = format!("limit={limit} chars={}", body.chars().count());
                 ControlResult::new("control.audit", detail).with_body(body)
             }
             ControlCommand::Tools => {
-                let body = bounded(tool_report(), MAX_REPLY_CHARS)
+                let body = present(tool_report(), MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("tool report empty".into()))?;
                 let detail = format!("chars={}", body.chars().count());
                 ControlResult::new("control.tools", detail).with_body(body)
             }
             ControlCommand::Reply { text } => {
-                let body = bounded(text, MAX_REPLY_CHARS).ok_or_else(|| {
+                let body = present(text, MAX_REPLY_CHARS).ok_or_else(|| {
                     PortError::Invalid("reply command produced empty text".into())
                 })?;
                 let detail = format!("chars={}", body.chars().count());
@@ -459,7 +460,7 @@ impl Agent {
                         "Web research is unavailable right now.".to_owned()
                     }
                 };
-                let body = bounded(format!("SEARCH — {query}\n{result}"), MAX_REPLY_CHARS)
+                let body = present(format!("SEARCH — {query}\n{result}"), MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("search reply empty".into()))?;
                 let detail = format!(
                     "query_chars={} chars={}",
@@ -485,7 +486,7 @@ impl Agent {
                         "That page could not be fetched safely.".to_owned()
                     }
                 };
-                let body = bounded(format!("FETCH — {url}\n{result}"), MAX_REPLY_CHARS)
+                let body = present(format!("FETCH — {url}\n{result}"), MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("fetch reply empty".into()))?;
                 let detail = format!(
                     "url_chars={} chars={}",
@@ -495,7 +496,7 @@ impl Agent {
                 ControlResult::new("control.fetch", detail).with_body(body)
             }
             ControlCommand::Ask { question } => {
-                let body = bounded(question, MAX_REPLY_CHARS)
+                let body = present(question, MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("ask command produced empty text".into()))?;
                 let fingerprint = question_fingerprint(&body);
                 if session
@@ -668,10 +669,10 @@ impl Agent {
         let mut text = outcome
             .text
             .take()
-            .and_then(|value| bounded(value, MAX_REPLY_CHARS));
+            .and_then(|value| present(value, MAX_REPLY_CHARS));
         let mut question = None;
         if let Some(requested) = outcome.question {
-            let body = bounded(requested.text, MAX_REPLY_CHARS)
+            let body = present(requested.text, MAX_REPLY_CHARS)
                 .ok_or_else(|| PortError::Invalid("ask_question produced empty text".to_owned()))?;
             let fingerprint: QuestionFingerprint = question_fingerprint(&body);
             if prior_question
@@ -906,13 +907,19 @@ impl Agent {
                 );
             }
             RiskyAction::SendMessage { chat, text } => {
-                let request = SendRequest::try_new(chat.clone(), text.clone())
+                let rendered = present(text.clone(), MAX_REPLY_CHARS).ok_or_else(|| {
+                    PortError::Invalid("approved message produced empty text".into())
+                })?;
+                let request = SendRequest::try_new(chat.clone(), rendered.clone())
                     .map_err(|err| PortError::Invalid(err.to_string()))?;
                 self.messages.send(&request).await?;
-                self.record_tutor_turn(chat, text).await?;
+                self.record_tutor_turn(chat, &rendered).await?;
             }
             RiskyAction::ScheduleMessage { chat, text, at } => {
-                let request = SendRequest::try_new(chat.clone(), text.clone())
+                let rendered = present(text.clone(), MAX_REPLY_CHARS).ok_or_else(|| {
+                    PortError::Invalid("scheduled message produced empty text".into())
+                })?;
+                let request = SendRequest::try_new(chat.clone(), rendered)
                     .map_err(|err| PortError::Invalid(err.to_string()))?;
                 self.schedules.send_at(&request, *at).await?;
             }
@@ -1042,19 +1049,20 @@ fn audit_report(
     };
 
     format!(
-        "AUDIT — deterministic status\n\
-         Lesson: {lesson} | open question: {open_question}\n\
-         Window: {} rows of {limit} | {facts}\n\
-         Last turn: {last_turn}\n\
-         Recent kinds: {recent}\n\
+        "*AUDIT* — deterministic status\n\
+         *Lesson*: {lesson} | *Open question*: {open_question}\n\
+         *Window*: {} rows of {limit}\n\
+         {facts}\n\
+         *Last turn*: {last_turn}\n\
+         *Recent kinds*: {recent}\n\
          {recommendation}\n\
-         Capabilities: quote/reply to your current message; one reaction from 👍 🙂 ❤️ 🎉 🤔 👏; \
+         *Capabilities*: quote/reply to your current message; one reaction from 👍 🙂 ❤️ 🎉 🤔 👏; \
          bounded web research; one tracked question; topic completion; moderation request.\n\
-         Try saying: \"reply to my last message with ...\"; \"react 👍 to my last message\"; \
+         *Try saying*: \"reply to my last message with ...\"; \"react 👍 to my last message\"; \
          \"search the web for ...\"; \"ask me ...\".\n\
-         Boundary: replies and reactions use the current message only; older messages cannot be targeted by id.\n\
-         Needs approval: revoke, remove, membership changes, scheduled sends.\n\
-         Never allowed: raw ids, edit/delete, unlink/pairing, pin/mute/archive, status, polls, locations, contacts.",
+         _Boundary_: replies and reactions use the current message only; older messages cannot be targeted by id.\n\
+         _Needs approval_: revoke, remove, membership changes, scheduled sends.\n\
+         _Never allowed_: raw ids, edit/delete, unlink/pairing, pin/mute/archive, status, polls, locations, contacts.",
         audit.len()
     )
 }
@@ -1064,13 +1072,13 @@ fn audit_report(
 /// a tool or a permission.
 fn tool_report() -> String {
     let mut lines = vec![
-        "TOOLS — trusted capability catalog".to_owned(),
-        "Model tools:".to_owned(),
+        "*TOOLS* — trusted capability catalog".to_owned(),
+        "*Model tools*".to_owned(),
     ];
     for tool in tool_catalog() {
         lines.push(format_tool(&tool));
     }
-    lines.push("Operator commands:".to_owned());
+    lines.push("*Operator commands*".to_owned());
     for command in operator_commands() {
         lines.push(format!("- {command}"));
     }
@@ -1159,6 +1167,14 @@ fn bounded(text: impl Into<String>, max: usize) -> Option<String> {
     Some(trimmed.chars().take(max).collect())
 }
 
+/// Present and bound every string that can leave this process for WhatsApp.
+/// The domain is pure; this use-case boundary owns the channel rendering rule
+/// so no driver, control command, lesson, or approval can bypass it.
+fn present(text: impl Into<String>, max: usize) -> Option<String> {
+    let rendered = whatsapp_text(&text.into());
+    bounded(rendered, max)
+}
+
 /// A summary names the subject without replaying the operator's imperative
 /// brief. Replaying "open a tutorial" on a student turn makes the driver restart
 /// the lesson instead of answering the actual message.
@@ -1200,7 +1216,7 @@ impl LessonWriter for Agent {
             settings,
         };
         let text = self.driver.compose_lesson(&context).await?;
-        let text = bounded(text, MAX_LESSON_CHARS).ok_or_else(|| {
+        let text = present(text, MAX_LESSON_CHARS).ok_or_else(|| {
             PortError::Invalid(format!("lesson {} produced empty text", topic.id))
         })?;
         let request = SendRequest::try_new(topic.chat.clone(), text.clone())
@@ -1307,6 +1323,14 @@ mod tests {
         assert_eq!(bounded("  hello  ", 10).as_deref(), Some("hello"));
         assert_eq!(bounded("abcdef", 3).as_deref(), Some("abc"));
         assert_eq!(bounded("   ", 10), None);
+    }
+
+    #[test]
+    fn present_renders_markdown_before_bounding() {
+        let rendered = present("  **Xylem** carries water.  ", 4000).expect("rendered");
+        assert_eq!(rendered, "*Xylem* carries water.");
+        assert_eq!(present("**", 4000).as_deref(), Some("**"));
+        assert_eq!(present("   ", 4000), None);
     }
 
     #[test]

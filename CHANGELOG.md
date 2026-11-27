@@ -126,6 +126,11 @@ say so explicitly.
   remove, and specific `control.*` audit facts. The trusted prompt also tells the
   model to call those tools for natural operator requests instead of refusing
   (ADR-0030).
+- Outbound WhatsApp-native presentation: a pure converter normalizes model and
+  deterministic Markdown to WhatsApp markers before every send, preserves code,
+  and works with a prompt rule that asks the model to write native syntax
+  directly. Research note: `docs/whatsapp-richtext-research-2026-11-27.md`
+  (ADR-0031).
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

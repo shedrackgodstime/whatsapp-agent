@@ -20,6 +20,7 @@ Fix the boundary first, then make the change.
 | Add a new driver tool | typed tool in `wa-llm` + a bound `TurnOutcome` field/action in domain, register once | transport internals, approval ids |
 | Remove MCP entirely | delete `wa-mcp` member + wiring | nothing depends on it |
 | Change approval rule | `wa-domain::policy::{moderation_requires_approval, reply_requires_approval}` + tests | adapters |
+| Change how replies look | `wa-domain/src/presentation.rs`, the two prompts in `wa-llm`, ADR-0031 | transport internals, targets, approvals |
 | Change admin listen address | `config/config.toml` only | code |
 
 ## How to extend safely
