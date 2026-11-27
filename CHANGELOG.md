@@ -152,6 +152,10 @@ say so explicitly.
   and is never sourced from group text.
 
 ### Changed
+- Incoming WhatsApp reply context is now used as a pointer to the quoted point:
+  the tutor answers it and never claims it cannot reply or react. Raw stanza ids
+  and participant JIDs stay hidden; outbound quotes target only the current
+  message (ADR-0023, ADR-0027).
 - Ordinary chat, including the operator's, stays group data: the tutor owns the
   lesson and chooses its own tools. Only exact slash commands execute before the
   model (ADR-0029, ADR-0030).

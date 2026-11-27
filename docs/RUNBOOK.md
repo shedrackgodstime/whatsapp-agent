@@ -279,7 +279,10 @@ usable. Research failure is audited but does not stop the lesson. The opening
 ends naturally. Student replies are screened first; accepted
 replies are quote-bound to the exact inbound message, and the driver reads
 durable session events to decide whether to explain, affirm, clarify, summarize,
-ask one useful question, or stay quiet (ADR-0025).
+ask one useful question, or stay quiet (ADR-0025). When the student used
+WhatsApp's own reply feature, `incoming_reply_context.was_reply` and
+`quoted_text` tell the driver what was pointed at; the tutor answers that point,
+while raw stanza ids and participant JIDs stay out of the prompt.
 
 ## Local service shape
 
