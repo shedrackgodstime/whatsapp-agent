@@ -44,3 +44,4 @@ unlink.
 | [0032](0032-pre-opening-lesson-research.md) | Pre-opening lesson research | Accepted |
 | [0033](0033-observation-action-architecture.md) | Observation-action architecture for the WhatsApp tutor | Accepted (target rebuild; implementation path in `docs/redesign/`) |
 | [0034](0034-redesign-flag-dependency-semantics.md) | Redesign flag dependency semantics | Accepted (clarifies 0033 contract §14) |
+| [0035](0035-typed-observation-persistence.md) | Typed observation and trace persistence | Accepted (Phase 1 store and gate) |
