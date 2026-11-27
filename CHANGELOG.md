@@ -113,6 +113,12 @@ say so explicitly.
   quote-bound sanitized report with status, metrics, recommendations, and
   capability guidance (ADR-0028). Unauthorized or malformed forms fall through
   to ordinary chat.
+- Operator capability conversation: trusted `tool_catalog()` shared by the
+  deterministic `/tools` and `/capabilities` commands and the model's
+  `CapabilityContext`; natural operator questions get grounded answers about
+  actual tools, while non-operators get generic capability talk. Natural
+  research may use `web_search`/`fetch_url`; there is no shell tool in WhatsApp
+  (ADR-0029).
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

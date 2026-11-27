@@ -877,6 +877,127 @@ async fn authorized_chat_audit_is_deterministic_quote_bound_and_sanitized() {
 }
 
 #[tokio::test]
+async fn authorized_tools_command_lists_the_trusted_catalog_without_a_model_call() {
+    let (agent, transport, state) = agent_with_settings(
+        ScriptedDriver::reply("driver must not run"),
+        control_settings(),
+    );
+    agent
+        .handle(inbound_from(
+            "/tools",
+            "tools-message",
+            "2348106356842@s.whatsapp.net",
+        ))
+        .await
+        .expect("tools");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    let report = &sent[0].text;
+    assert!(report.starts_with("TOOLS — trusted capability catalog"));
+    for tool in [
+        "web_search",
+        "fetch_url",
+        "reply_to_message",
+        "react_to_message",
+        "ask_question",
+        "mark_topic_complete",
+        "request_moderation",
+    ] {
+        assert!(report.contains(tool), "missing {tool}");
+    }
+    assert!(report.contains("no shell or arbitrary local commands"));
+    assert!(report.contains("Operator commands:"));
+    assert!(report.contains("/audit [N]"));
+    assert!(report.contains("/capabilities"));
+    assert!(!report.contains("driver must not run"));
+    assert!(!report.contains("tools-message"));
+    assert!(!report.contains(CHAT));
+    assert_eq!(
+        sent[0]
+            .reply_to
+            .as_ref()
+            .expect("quote bound")
+            .message
+            .as_str(),
+        "tools-message"
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.tools")
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .all(|event| event.kind != "turn.driven")
+    );
+}
+
+struct CapabilityProbe(Arc<Mutex<Option<bool>>>);
+
+#[async_trait]
+impl TutorDriver for CapabilityProbe {
+    async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
+        *self.0.lock().expect("test mutex") = Some(request.environment.can_discuss_capabilities);
+        Ok(TurnOutcome::default())
+    }
+
+    async fn compose_lesson(&self, _context: &LessonContext) -> PortResult<String> {
+        Ok("unused".to_owned())
+    }
+
+    async fn compact(
+        &self,
+        previous: &SessionSummary,
+        _events: &[SessionEvent],
+    ) -> PortResult<SessionSummary> {
+        Ok(previous.clone())
+    }
+}
+
+#[tokio::test]
+async fn only_the_control_sender_gets_capability_discussion_context() {
+    let flag = Arc::new(Mutex::new(None));
+    let transport = Arc::new(RecordingTransport::default());
+    let agent = Agent::new(
+        Arc::new(CapabilityProbe(flag.clone())),
+        transport.clone(),
+        transport.clone(),
+        transport.clone(),
+        transport.clone(),
+        Arc::new(InMemoryState::default()),
+        Arc::new(FixedConfig(control_settings())),
+        Arc::new(wa_domain::fakes::FixedSkills::default()),
+        Arc::new(FixedClock(Timestamp::from_secs(1_700_000_000))),
+        Arc::new(SequentialIdGen::default()),
+        Arc::new(NoopEvents),
+    );
+
+    agent
+        .handle(inbound_from(
+            "tell me about your tools",
+            "m1",
+            "2348106356842",
+        ))
+        .await
+        .expect("operator turn");
+    assert_eq!(*flag.lock().expect("test mutex"), Some(true));
+
+    agent
+        .handle(inbound_from(
+            "tell me about your tools",
+            "m2",
+            "2349122627494",
+        ))
+        .await
+        .expect("student turn");
+    assert_eq!(*flag.lock().expect("test mutex"), Some(false));
+}
+
+#[tokio::test]
 async fn unauthorized_chat_audit_falls_through_to_ordinary_chat() {
     let (agent, transport, state) = agent_with_settings(
         ScriptedDriver::reply("ordinary driver answer"),

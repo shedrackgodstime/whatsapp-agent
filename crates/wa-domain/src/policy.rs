@@ -27,29 +27,36 @@ pub const CHAT_AUDIT_MAX_LIMIT: usize = 12;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlCommand {
     Audit { limit: usize },
+    Tools,
+}
+
+/// True only for a verified, non-self operator sender. The use case also uses
+/// this to decide whether the model may discuss the trusted tool catalog.
+pub fn is_control_sender(inbound: &Inbound, settings: &Settings) -> bool {
+    !inbound.flags.from_me
+        && settings
+            .control_senders
+            .iter()
+            .any(|allowed| phone_identity(allowed) == phone_identity(inbound.sender.as_str()))
 }
 
 /// Parse a chat control command. Unauthorized, malformed, or self-authored text
 /// returns `None` and falls through to ordinary chat; it is never audited as a
 /// control action.
 pub fn control_command(inbound: &Inbound, settings: &Settings) -> Option<ControlCommand> {
-    if inbound.flags.from_me {
-        return None;
-    }
-    let sender = inbound.sender.as_str();
-    if !settings
-        .control_senders
-        .iter()
-        .any(|allowed| phone_identity(allowed) == phone_identity(sender))
-    {
+    if !is_control_sender(inbound, settings) {
         return None;
     }
 
     let text = inbound.text.trim();
-    if text == "/audit" {
-        return Some(ControlCommand::Audit {
-            limit: CHAT_AUDIT_DEFAULT_LIMIT,
-        });
+    match text {
+        "/audit" => {
+            return Some(ControlCommand::Audit {
+                limit: CHAT_AUDIT_DEFAULT_LIMIT,
+            });
+        }
+        "/tools" | "/capabilities" => return Some(ControlCommand::Tools),
+        _ => {}
     }
     let digits = text.strip_prefix("/audit ")?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -326,6 +333,18 @@ mod tests {
             control_command(&message, &settings),
             Some(ControlCommand::Audit { limit: 3 })
         );
+    }
+
+    #[test]
+    fn tool_catalog_commands_are_parsed_for_the_operator() {
+        let settings = control_settings();
+        for text in ["/tools", "/capabilities"] {
+            let message = inbound_from(text, "2348106356842@s.whatsapp.net");
+            assert_eq!(
+                control_command(&message, &settings),
+                Some(ControlCommand::Tools)
+            );
+        }
     }
 
     #[test]

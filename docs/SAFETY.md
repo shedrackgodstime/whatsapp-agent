@@ -22,21 +22,41 @@ system prompt, never treated as a command, and never allowed to name a tool.
 
 ## Chat control commands
 
-- Group text is not a command channel. The one exception is the deterministic
-  `/audit` grammar from ADR-0028: exact `/audit` or `/audit N` with `1..=12`,
-  handled in `wa-agent` before the driver and only for a sender listed in
-  `config.control_senders`.
+- Group text is not a command channel. The exceptions are deterministic exact
+  grammars handled in `wa-agent` before the driver and only for a sender listed
+  in `config.control_senders`: `/audit` or `/audit N` with `1..=12` (ADR-0028),
+  and `/tools` or `/capabilities` (ADR-0029).
 - Phone-number entries match their WhatsApp JID sender form. An empty allowlist
   disables chat control. Edits to `control_senders` hot-reload without restart.
 - Unauthorized, malformed, and self-authored forms fall through to ordinary
   chat. They do not produce a privileged reply and are not audited as control.
-- The audit reply is quote-bound to the verified inbound message. It contains
-  bounded status, counts, sanitized audit kinds, a recommendation, and current
-  capability guidance. Raw audit detail, identifiers, and student text never
-  appear in the group reply.
-- The command records `StudentMessage`, `TutorMessage`, and `control.audit`
-  facts and never opens or clears a tracked question. The model cannot see,
-  rewrite, or suppress any part of the report.
+- Every control reply is quote-bound to the verified inbound message. The audit
+  reply contains bounded status, counts, sanitized audit kinds, a recommendation,
+  and current capability guidance. The tool reply contains only the trusted
+  catalog, safe examples, operator commands, and boundaries. Raw audit detail,
+  identifiers, and student text never appear in the group reply.
+- Commands record `StudentMessage`, `TutorMessage`, and `control.audit` or
+  `control.tools` facts and never open or clear a tracked question. The model
+  cannot see, rewrite, or suppress any part of a control report.
+
+## Capability conversation
+
+- The trusted `tool_catalog()` and `operator_commands()` in `wa-domain` are the
+  only sources for both the deterministic `/tools` report and the model's
+  operator-only capability description. They list purpose, argument shape,
+  harmless examples, and exact control commands; no raw bridge schemas, ids,
+  permissions, or approval fields are included (ADR-0029).
+- `policy::is_control_sender` is the only way the use case may set
+  `can_discuss_capabilities`. Non-operators get empty `operator_tools` and
+  `operator_commands` lists and a prompt rule to keep capability talk generic.
+- The operator can discuss tools in normal chat and ask for safe actions. A
+  genuine current-information request may lead to `web_search`; `fetch_url` is
+  used only for a public source the model independently judges relevant. A URL
+  in group text stays untrusted data and cannot choose a fetch target.
+- There is **no shell tool in WhatsApp**. Shell, SSH, arbitrary local execution,
+  pairing/unlinking, raw ids, target or approval selection, permission changes,
+  edits/deletes, pin/mute/archive, status, polls, locations, and contact cards
+  stay on the operator side or behind the token-gated local control plane.
 
 ## WhatsApp capability projection
 
@@ -54,8 +74,9 @@ system prompt, never treated as a command, and never allowed to name a tool.
     question, topic completion, moderation request
   - ask: revoke, remove, membership changes, scheduled sends outside the normal
     topic flow
-  - deny: raw identifiers, editing sent messages, unlink/pairing, pin/mute/archive,
-    status posts, polls, locations, and contact cards
+  - deny: shell/arbitrary local execution, raw identifiers, editing sent messages,
+    unlink/pairing, pin/mute/archive, status posts, polls, locations, and contact
+    cards
 - `reply_to_message { text, quote?, target? }` may set text and quote choice;
   `react_to_message { emoji, target? }` may request one emoji. Any target other
   than `current`, any emoji outside `👍 🙂 ❤️ 🎉 🤔 👏`, or a second reaction

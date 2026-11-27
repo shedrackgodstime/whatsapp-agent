@@ -66,9 +66,17 @@ model (ADR-0027).
 
 An operator listed in `config.control_senders` can ask `/audit` (or `/audit N`,
 `1..=12`) in the group for a deterministic, quote-bound status and capability
-report. It is handled before the driver, never interpreted by the model, and
-sanitized so no raw ids or audit detail appear in the group. Other senders and
-malformed forms are treated as ordinary chat (ADR-0028).
+report. The exact `/tools` or `/capabilities` command returns the trusted tool
+catalog the same way. These commands are handled before the driver, never
+interpreted by the model, and sanitized so no raw ids or audit detail appear in
+the group. Other senders and malformed forms are treated as ordinary chat
+(ADR-0028, ADR-0029).
+
+In normal chat the operator can also ask what the agent can do or ask it to use
+its safe tools. The model answers from that same trusted catalog and may use
+research, quote/reply, reaction, question, and completion tools; a shell tool is
+deliberately absent. Non-operators get generic capability talk and cannot make
+the model list internal tools or claim permissions it does not have (ADR-0029).
 
 Lessons are driven by `config/topics.json`. Each row carries a destination chat,
 an RFC 3339 `scheduled_for`, and a trusted brief; the scheduler opens due rows

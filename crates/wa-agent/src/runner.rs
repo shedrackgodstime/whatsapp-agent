@@ -17,11 +17,13 @@ use wa_domain::model::{
     LessonContext, ModAction, Participant, QuestionFingerprint, QuestionRecord,
     REACTION_EMOJI_ALLOWLIST, ReactionIntent, ReactionRequest, RejectReason, RequestedAction,
     RiskyAction, Role, RuntimeEvent, SendRequest, SessionEvent, SessionEventKind, SessionSummary,
-    Speaker, TargetHandle, Topic, TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+    Speaker, TargetHandle, ToolCatalogEntry, Topic, TopicStatus, TurnOutcome, TutorRequest,
+    TutorSession, operator_commands, tool_catalog,
 };
 use wa_domain::policy::{
     ControlCommand, Screening, approval_fingerprint, bind_risky_action, control_command,
-    is_chat_allowed, question_fingerprint, questions_are_similar, reply_requires_approval, screen,
+    is_chat_allowed, is_control_sender, question_fingerprint, questions_are_similar,
+    reply_requires_approval, screen,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
@@ -238,7 +240,11 @@ impl Agent {
         // Loaded from local operator files, never from the inbound message.
         let skills = self.skills.load()?;
         let request = TutorRequest {
-            environment: CapabilityContext::new(&inbound, &events),
+            environment: CapabilityContext::with_capability_discovery(
+                &inbound,
+                &events,
+                is_control_sender(&inbound, &settings),
+            ),
             inbound: inbound.clone(),
             task: wa_domain::policy::classify_task(&inbound),
             topic,
@@ -359,12 +365,38 @@ impl Agent {
         topic: Option<&Topic>,
         session: &TutorSession,
     ) -> Result<(), AgentError> {
-        let ControlCommand::Audit { limit } = command;
-        let audit = self.state.list_audit(limit).await?;
-        let body = bounded(audit_report(limit, topic, session, &audit), MAX_REPLY_CHARS)
-            .ok_or_else(|| PortError::Invalid("audit report produced empty text".to_owned()))?;
-        let chat = &inbound.chat;
+        let (body, kind, detail) = match command {
+            ControlCommand::Audit { limit } => {
+                let audit = self.state.list_audit(limit).await?;
+                let body = bounded(audit_report(limit, topic, session, &audit), MAX_REPLY_CHARS)
+                    .ok_or_else(|| {
+                        PortError::Invalid("audit report produced empty text".to_owned())
+                    })?;
+                let detail = format!("limit={limit} chars={}", body.chars().count());
+                (body, "control.audit", detail)
+            }
+            ControlCommand::Tools => {
+                let body = bounded(tool_report(), MAX_REPLY_CHARS)
+                    .ok_or_else(|| PortError::Invalid("tool report empty".to_owned()))?;
+                let detail = format!("chars={}", body.chars().count());
+                (body, "control.tools", detail)
+            }
+        };
+        self.deliver_control_reply(inbound, body, kind, detail, session)
+            .await
+    }
 
+    /// Every control reply shares the same binding and recording rules. The
+    /// command only chooses the body; it never chooses a destination or target.
+    async fn deliver_control_reply(
+        &self,
+        inbound: &Inbound,
+        body: String,
+        kind: &str,
+        detail: String,
+        session: &TutorSession,
+    ) -> Result<(), AgentError> {
+        let chat = &inbound.chat;
         self.state
             .append_session_events(
                 chat,
@@ -385,12 +417,7 @@ impl Agent {
         self.audit(Some(chat.clone()), "send", format!("job={}", receipt.job))
             .await?;
         self.record_tutor_turn(chat, &body).await?;
-        self.audit(
-            Some(chat.clone()),
-            "control.audit",
-            format!("limit={limit} chars={}", body.chars().count()),
-        )
-        .await?;
+        self.audit(Some(chat.clone()), kind, detail).await?;
 
         let mut saved = session.clone();
         saved.updated_at = self.clock.now();
@@ -801,6 +828,41 @@ fn audit_report(
          Needs approval: revoke, remove, membership changes, scheduled sends.\n\
          Never allowed: raw ids, edit/delete, unlink/pairing, pin/mute/archive, status, polls, locations, contacts.",
         audit.len()
+    )
+}
+
+/// Deterministic tool catalog for the configured operator. The model receives
+/// the same catalog in trusted context, so follow-up conversation cannot invent
+/// a tool or a permission.
+fn tool_report() -> String {
+    let mut lines = vec![
+        "TOOLS — trusted capability catalog".to_owned(),
+        "Model tools:".to_owned(),
+    ];
+    for tool in tool_catalog() {
+        lines.push(format_tool(&tool));
+    }
+    lines.push("Operator commands:".to_owned());
+    for command in operator_commands() {
+        lines.push(format!("- {command}"));
+    }
+    lines.extend(
+        [
+            "You can ask me about these tools in normal chat; I answer from this trusted catalog.",
+            "Research: ask for current facts and I may use web_search/fetch_url when useful.",
+            "Boundary: no shell or arbitrary local commands from WhatsApp; use SSH/admin locally.",
+            "Boundary: no raw ids, target selection, approvals, permissions, edits/deletes, unlink/pairing, pin/mute/archive, status, polls, locations, or contacts.",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned()),
+    );
+    lines.join("\n")
+}
+
+fn format_tool(tool: &ToolCatalogEntry) -> String {
+    format!(
+        "- {} — {}\n  args: {}\n  try: \"{}\"",
+        tool.name, tool.purpose, tool.arguments, tool.example
     )
 }
 

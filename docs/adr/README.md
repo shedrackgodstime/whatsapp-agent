@@ -33,3 +33,4 @@ a new numbered record. A status note may point to the record that replaced a mec
 | [0026](0026-prose-questions-are-conversation.md) | Prose questions are conversation | Accepted |
 | [0027](0027-whatsapp-capability-projection.md) | WhatsApp capability projection | Accepted |
 | [0028](0028-deterministic-chat-audit.md) | Deterministic chat audit | Accepted |
+| [0029](0029-capability-conversation.md) | Operator capability conversation | Accepted |

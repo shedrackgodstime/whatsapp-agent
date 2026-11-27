@@ -267,6 +267,82 @@ pub struct MessageRefView {
     pub at: Timestamp,
 }
 
+/// One trusted tool description exposed to an authorized operator. The model
+/// never sees raw bridge schemas, raw ids, permissions, or approval fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCatalogEntry {
+    pub name: String,
+    pub purpose: String,
+    pub arguments: String,
+    pub example: String,
+}
+
+/// The exact tool surface the tutor may describe in chat. Kept in the domain so
+/// the deterministic `/tools` reply and the model's trusted context cannot
+/// drift apart.
+pub fn tool_catalog() -> Vec<ToolCatalogEntry> {
+    let entry = |name: &str, purpose: &str, arguments: &str, example: &str| ToolCatalogEntry {
+        name: name.to_owned(),
+        purpose: purpose.to_owned(),
+        arguments: arguments.to_owned(),
+        example: example.to_owned(),
+    };
+    vec![
+        entry(
+            "web_search",
+            "look up public facts when accuracy or current information matters",
+            "query, optional max_results",
+            "search the web for current JAMB Biology syllabus topics",
+        ),
+        entry(
+            "fetch_url",
+            "read one public page after the runtime's SSRF guard accepts it",
+            "url",
+            "fetch the public JAMB syllabus page you trust",
+        ),
+        entry(
+            "reply_to_message",
+            "send text with control over the WhatsApp quote bubble",
+            "text, optional quote, target=current",
+            "reply to my last message with a shorter explanation",
+        ),
+        entry(
+            "react_to_message",
+            "add one allowlisted emoji reaction to the current message",
+            "emoji, target=current",
+            "react 👍 to my last message",
+        ),
+        entry(
+            "ask_question",
+            "store the single question whose answer you actually want next",
+            "text",
+            "ask me one question about the Calvin cycle",
+        ),
+        entry(
+            "mark_topic_complete",
+            "retire the current lesson when it is genuinely finished",
+            "none",
+            "mark this topic complete",
+        ),
+        entry(
+            "request_moderation",
+            "record a safety request; destructive variants need operator approval",
+            "action=warn | revoke | remove",
+            "request a warning for off-topic spam",
+        ),
+    ]
+}
+
+/// The exact deterministic commands an operator may describe in chat. Shared by
+/// the tool report and the trusted model context so the two cannot drift.
+pub fn operator_commands() -> Vec<String> {
+    vec![
+        "/audit [N] — bounded deterministic status, N from 1 to 12".to_owned(),
+        "/tools — this tool catalog".to_owned(),
+        "/capabilities — this tool catalog".to_owned(),
+    ]
+}
+
 /// What the model is allowed to know about its WhatsApp environment. Built by
 /// the use case from verified state; never assembled from group text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,14 +356,32 @@ pub struct CapabilityContext {
     pub can_react: bool,
     pub can_quote: bool,
     pub can_request_moderation: bool,
+    /// True only for the configured control sender. The model may then answer
+    /// questions about tools from `operator_tools` instead of guessing.
+    pub can_discuss_capabilities: bool,
+    #[serde(default)]
+    pub operator_tools: Vec<ToolCatalogEntry>,
+    #[serde(default)]
+    pub operator_commands: Vec<String>,
     /// Human-readable denials so the model understands its boundaries without
     /// receiving the raw bridge tool schemas.
     pub denied: Vec<String>,
 }
 
 impl CapabilityContext {
-    /// Build the trusted capability projection for one verified turn.
+    /// Build the trusted capability projection for one verified turn. Capability
+    /// discussion is disabled unless the use case proves the sender is an
+    /// operator.
     pub fn new(inbound: &Inbound, events: &[SessionEvent]) -> Self {
+        Self::with_capability_discovery(inbound, events, false)
+    }
+
+    /// Build the projection for a verified operator turn.
+    pub fn with_capability_discovery(
+        inbound: &Inbound,
+        events: &[SessionEvent],
+        can_discuss_capabilities: bool,
+    ) -> Self {
         const CURRENT_TEXT_CHARS: usize = 160;
         const RECENT_REFS: usize = 6;
         const RECENT_TEXT_CHARS: usize = 100;
@@ -331,8 +425,20 @@ impl CapabilityContext {
             can_react: true,
             can_quote: true,
             can_request_moderation: true,
+            can_discuss_capabilities,
+            operator_tools: if can_discuss_capabilities {
+                tool_catalog()
+            } else {
+                Vec::new()
+            },
+            operator_commands: if can_discuss_capabilities {
+                operator_commands()
+            } else {
+                Vec::new()
+            },
             denied: vec![
                 "raw chat ids, message ids, sender ids, and approval ids".to_owned(),
+                "shell commands or arbitrary local execution from WhatsApp".to_owned(),
                 "editing or deleting sent messages".to_owned(),
                 "unlinking or pairing devices".to_owned(),
                 "pinning, muting, archiving, or changing group membership".to_owned(),

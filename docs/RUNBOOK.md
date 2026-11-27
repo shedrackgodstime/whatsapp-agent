@@ -91,6 +91,24 @@ with example phrasings such as “reply to my last message with ...” and “re
 Successful commands also write `control.audit` with only the limit and reply
 length.
 
+### Chat tool catalog
+
+A configured sender can also send the exact `/tools` or `/capabilities` command.
+The deterministic reply lists the trusted tool catalog, argument shapes, safe
+example phrasings, operator commands, and boundaries. It is quote-bound to that
+message and audited as `control.tools`; the model is bypassed and cannot rewrite
+or suppress it. Unauthorized or malformed forms are ordinary chat (ADR-0029).
+
+In normal chat, the same sender can ask “what tools do you have?” or “search the
+web for current JAMB syllabus topics”. The driver receives
+`can_discuss_capabilities: true` and the same catalog in trusted context, so it
+can discuss its real abilities and use its existing tools. Other senders get a
+generic capability answer with no internal tool names. Natural research may use
+`web_search`; `fetch_url` is limited to a public source the model judges
+relevant. A pasted URL is never trusted just because it was pasted. Shell, SSH,
+raw ids, approvals, permissions, unlink/pairing, and destructive actions are not
+available from WhatsApp. Observe real traffic; do not send a probe message.
+
 ## Live transport
 
 Build with `cargo build --release -p wa-app --features live` and set `[whatsapp]`
