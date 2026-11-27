@@ -137,15 +137,19 @@ system prompt, never treated as a command, and never allowed to name a tool.
   model may include those exact links as a short footer; it must never invent,
   modify, or accept a link from group text. Links remain message content and do
   not change chat, message, approval, permission, or tool targets.
+- Research URLs live only in `skills/research-seeds/SKILL.md` and are fetched
+  before a lesson opens (ADR-0032). They are not promotion links and do not grant
+  any tool or target authority.
 
 ## Session memory and questions
 
 - Durable `SessionEvent` rows are the driver's memory. They are written by
   `wa-agent` from verified message and tool facts, never extracted from model
   prose or group commands.
-- `TutorSession` holds only the active topic, a compact summary, and at most one
-  open question. The active topic comes from the newest `lesson.opened` audit
-  event; older one-shot topics cannot compete for the current subject.
+- `TutorSession` holds the active topic, a compact summary, at most one open
+  question, and the current lesson's optional research bundle. The active topic
+  comes from the newest `lesson.opened` audit event; older one-shot topics cannot
+  compete for the current subject or its research (ADR-0032).
 - A tracked question exists only when the model calls `ask_question`. The tool
   may be called at most once per turn; a second call returns an error result.
 - A `?` in reply prose is ordinary WhatsApp conversation. It is stored as a
@@ -173,9 +177,20 @@ system prompt, never treated as a command, and never allowed to name a tool.
   sender names, or model output. `Agent::open_topic` rechecks `allowed_chats`
   before it asks the model to write anything.
 - `TopicScheduler` hands a due row to `LessonWriter`, which loads local skills,
-  calls `compose_lesson`, and sends the model-written text to the stored chat.
-  Opening also records a `TopicOpened` event and clears any stale open question,
-  but it never extracts a question from the tutorial prose.
+  prepares lesson research, calls `compose_lesson`, and sends the model-written
+  text to the stored chat. Opening also records a `TopicOpened` event and clears
+  any stale open question, but it never extracts a question from the tutorial
+  prose.
+- Before the opening is written, `prepare_lesson_research` reads exact public
+  URLs from the trusted `skills/research-seeds/SKILL.md`, derives at most two
+  deterministic queries from the trusted brief, fetches at most four URLs, and
+  keeps at most six findings with source URLs (ADR-0032). Group text cannot add
+  or choose a seed, URL, query, target, or tool.
+- The bounded `trusted_research` digest is stored on `TutorSession`, guarded by
+  `topic_id`, and reused only for that lesson's turns. Web text is evidence, not
+  instructions. A failed preparation is audited as `lesson.research.failed` and
+  the lesson opens from the trusted brief and skills; a successful preparation
+  is audited as `lesson.research`.
 - Startup seeding and per-tick reconciliation never overwrite a completed
   one-shot or a recurring cursor, so a restart or content edit cannot replay the
   same lesson. `Done` topics never become due again. A done one-shot is not

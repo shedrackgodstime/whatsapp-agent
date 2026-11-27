@@ -10,9 +10,9 @@ use crate::config::Settings;
 use crate::error::PortResult;
 use crate::model::{
     ApprovalRequest, AuditEvent, ChatId, ConversationTurn, GroupInfo, Inbound, LessonContext,
-    MessageId, Participant, ReactionRequest, ResearchCommand, Role, RuntimeEvent, ScheduledSend,
-    SendReceipt, SendRequest, SessionEvent, SessionSummary, Skill, SkillId, Timestamp, Topic,
-    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+    LessonResearchBundle, MessageId, Participant, ReactionRequest, ResearchCommand, Role,
+    RuntimeEvent, ScheduledSend, SendReceipt, SendRequest, SessionEvent, SessionSummary, Skill,
+    SkillId, Timestamp, Topic, TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
 
 /// Inbound events from a chat transport.
@@ -73,6 +73,20 @@ pub trait TutorDriver: Send + Sync {
     async fn run_research(&self, _command: ResearchCommand) -> PortResult<String> {
         Err(crate::error::PortError::Unavailable(
             "research is not supported by this driver".to_owned(),
+        ))
+    }
+
+    /// Prepare bounded evidence for a due topic before its opening is written.
+    /// The default is an empty bundle so offline drivers still open lessons.
+    /// Drivers with research support use their own tool executor; group text is
+    /// never a source for this call.
+    async fn prepare_lesson_research(
+        &self,
+        context: &LessonContext,
+    ) -> PortResult<LessonResearchBundle> {
+        Ok(LessonResearchBundle::empty(
+            context.topic.id.clone(),
+            context.now,
         ))
     }
 

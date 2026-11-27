@@ -36,3 +36,4 @@ a new numbered record. A status note may point to the record that replaced a mec
 | [0029](0029-capability-conversation.md) | Operator capability conversation | Accepted (execution added by 0030) |
 | [0030](0030-executable-operator-tool-commands.md) | Executable operator tool commands | Accepted |
 | [0031](0031-outbound-whatsapp-native-presentation.md) | Outbound WhatsApp-native presentation | Accepted |
+| [0032](0032-pre-opening-lesson-research.md) | Pre-opening lesson research | Accepted |

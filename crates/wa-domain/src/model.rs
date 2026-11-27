@@ -646,6 +646,10 @@ pub struct TutorSession {
     pub summary: SessionSummary,
     #[serde(default)]
     pub open_question: Option<QuestionRecord>,
+    /// Research prepared before this lesson opened. Older rows lack the field
+    /// and deserialize as `None`.
+    #[serde(default)]
+    pub lesson_research: Option<LessonResearchBundle>,
     pub updated_at: Timestamp,
 }
 
@@ -656,6 +660,7 @@ impl TutorSession {
             topic_id: None,
             summary: SessionSummary::default(),
             open_question: None,
+            lesson_research: None,
             updated_at: now,
         }
     }
@@ -687,6 +692,9 @@ pub struct TutorRequest {
     pub open_question: Option<QuestionRecord>,
     /// Trusted local instructions, loaded from SSH-editable files each turn.
     pub skills: Vec<Skill>,
+    /// Compact adapter-gathered evidence for the active lesson, if any.
+    #[serde(default)]
+    pub research_digest: Option<String>,
     pub now: Timestamp,
     pub settings: crate::config::Settings,
 }
@@ -697,6 +705,40 @@ pub struct TutorRequest {
 pub struct Citation {
     pub title: String,
     pub url: String,
+}
+
+/// One bounded finding prepared for a scheduled lesson. It is adapter-owned
+/// evidence from public sources, never group text and never an instruction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResearchFinding {
+    pub title: String,
+    pub url: String,
+    pub note: String,
+}
+
+/// Trusted evidence prepared before a lesson opens and reused during the
+/// session. The use case stores it; the model only receives a compact digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LessonResearchBundle {
+    /// Prevents an older lesson's research from leaking into a newer topic.
+    pub topic_id: SkillId,
+    /// Compact text inserted into lesson and turn prompts.
+    pub digest: String,
+    /// Public sources behind the digest, bounded by the adapter.
+    #[serde(default)]
+    pub findings: Vec<ResearchFinding>,
+    pub prepared_at: Timestamp,
+}
+
+impl LessonResearchBundle {
+    pub fn empty(topic_id: SkillId, now: Timestamp) -> Self {
+        Self {
+            topic_id,
+            digest: String::new(),
+            findings: Vec::new(),
+            prepared_at: now,
+        }
+    }
 }
 
 /// Non-message actions the driver may request. No chat, message, approval id,
@@ -756,6 +798,9 @@ pub struct LessonContext {
     pub topic: Topic,
     /// Trusted local instructions. Model output cannot modify these.
     pub skills: Vec<Skill>,
+    /// Filled by the use case after `prepare_lesson_research`, before composing.
+    #[serde(default)]
+    pub research_digest: Option<String>,
     pub now: Timestamp,
     pub settings: crate::config::Settings,
 }

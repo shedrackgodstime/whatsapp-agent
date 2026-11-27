@@ -10,10 +10,11 @@ use wa_domain::fakes::{
     RecordingTransport, SequentialIdGen, SystemClock,
 };
 use wa_domain::model::{
-    AuditEvent, Cadence, ChatId, Inbound, LessonContext, MessageFlags, MessageId, ModAction,
-    QuestionRecord, QuestionRequest, ReactionIntent, RejectReason, ResearchCommand, SessionEvent,
-    SessionEventKind, SessionSummary, Skill, SkillId, Speaker, TargetHandle, Timestamp, Topic,
-    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+    AuditEvent, Cadence, ChatId, Inbound, LessonContext, LessonResearchBundle, MessageFlags,
+    MessageId, ModAction, QuestionRecord, QuestionRequest, ReactionIntent, RejectReason,
+    ResearchCommand, ResearchFinding, SessionEvent, SessionEventKind, SessionSummary, Skill,
+    SkillId, Speaker, TargetHandle, Timestamp, Topic, TopicStatus, TurnOutcome, TutorRequest,
+    TutorSession,
 };
 use wa_domain::policy::{question_fingerprint, reply_requires_approval};
 use wa_domain::ports::{
@@ -76,6 +77,9 @@ struct ScriptedDriver {
     research_calls: Arc<Mutex<Vec<ResearchCommand>>>,
     research_reply: Mutex<Option<String>>,
     research_error: Mutex<Option<String>>,
+    prepare_calls: Arc<Mutex<Vec<String>>>,
+    prepared_digest: Mutex<Option<String>>,
+    seen_research_digests: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 impl ScriptedDriver {
@@ -88,6 +92,9 @@ impl ScriptedDriver {
             research_calls: Arc::new(Mutex::new(Vec::new())),
             research_reply: Mutex::new(Some("bounded research result".to_owned())),
             research_error: Mutex::new(None),
+            prepare_calls: Arc::new(Mutex::new(Vec::new())),
+            prepared_digest: Mutex::new(None),
+            seen_research_digests: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -116,12 +123,28 @@ impl ScriptedDriver {
     fn research_calls(&self) -> Arc<Mutex<Vec<ResearchCommand>>> {
         self.research_calls.clone()
     }
+
+    fn with_prepared_digest(self, digest: &str) -> Self {
+        *self.prepared_digest.lock().expect("test mutex") = Some(digest.to_owned());
+        self
+    }
+
+    fn prepare_calls(&self) -> Arc<Mutex<Vec<String>>> {
+        self.prepare_calls.clone()
+    }
+
+    fn seen_research_digests(&self) -> Arc<Mutex<Vec<Option<String>>>> {
+        self.seen_research_digests.clone()
+    }
 }
 
 #[async_trait]
 impl TutorDriver for ScriptedDriver {
     async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
-        let _ = request;
+        self.seen_research_digests
+            .lock()
+            .expect("test mutex")
+            .push(request.research_digest.clone());
         *self.drive_calls.lock().expect("test mutex") += 1;
         Ok(self
             .outcomes
@@ -147,6 +170,37 @@ impl TutorDriver for ScriptedDriver {
             .unwrap_or_default())
     }
 
+    async fn prepare_lesson_research(
+        &self,
+        context: &LessonContext,
+    ) -> PortResult<LessonResearchBundle> {
+        self.prepare_calls
+            .lock()
+            .expect("test mutex")
+            .push(context.topic.id.as_str().to_owned());
+        let digest = self
+            .prepared_digest
+            .lock()
+            .expect("test mutex")
+            .clone()
+            .unwrap_or_default();
+        let findings = if digest.is_empty() {
+            Vec::new()
+        } else {
+            vec![ResearchFinding {
+                title: "Prepared reference".to_owned(),
+                url: "https://example.test/reference".to_owned(),
+                note: digest.clone(),
+            }]
+        };
+        Ok(LessonResearchBundle {
+            topic_id: context.topic.id.clone(),
+            digest,
+            findings,
+            prepared_at: context.now,
+        })
+    }
+
     async fn compose_lesson(&self, _context: &LessonContext) -> PortResult<String> {
         Ok(self.lesson.lock().expect("test mutex").clone())
     }
@@ -158,6 +212,28 @@ impl TutorDriver for ScriptedDriver {
     ) -> PortResult<SessionSummary> {
         *self.compact_calls.lock().expect("test mutex") += 1;
         Ok(SessionSummary::new("summary from driver"))
+    }
+}
+
+struct FailingResearchDriver;
+
+#[async_trait]
+impl TutorDriver for FailingResearchDriver {
+    async fn drive_turn(&self, _request: &TutorRequest) -> PortResult<TurnOutcome> {
+        Ok(TurnOutcome {
+            text: Some("The lesson still opens.".to_owned()),
+            steps: 1,
+            ..TurnOutcome::default()
+        })
+    }
+
+    async fn prepare_lesson_research(
+        &self,
+        _context: &LessonContext,
+    ) -> PortResult<LessonResearchBundle> {
+        Err(wa_domain::PortError::Unavailable(
+            "research source unavailable".to_owned(),
+        ))
     }
 }
 
@@ -513,6 +589,66 @@ async fn opening_a_lesson_stores_a_session_but_never_extracts_a_question() {
             .iter()
             .any(|event| event.kind == SessionEventKind::TopicOpened)
     );
+}
+
+#[tokio::test]
+async fn lesson_research_is_prepared_before_opening_and_reused_on_turns() {
+    let digest = "[R1] JAMB syllabus — https://example.test/syllabus\nXylem carries water.";
+    let driver = ScriptedDriver::reply("Back to the lesson.").with_prepared_digest(digest);
+    let prepare_calls = driver.prepare_calls();
+    let seen_digests = driver.seen_research_digests();
+    let (agent, _transport, state) = agent_with(driver);
+    let lesson = topic("research-topic", "JAMB Biology: Transport in Plants");
+    state.save_topic(&lesson).await.expect("save topic");
+
+    assert!(agent.open_topic(&lesson).await.expect("open"));
+    assert_eq!(
+        prepare_calls.lock().expect("test mutex").as_slice(),
+        &["research-topic".to_owned()]
+    );
+
+    let session = state
+        .load_session(&lesson.chat)
+        .await
+        .expect("load")
+        .expect("session");
+    assert_eq!(
+        session
+            .lesson_research
+            .as_ref()
+            .map(|bundle| bundle.digest.as_str()),
+        Some(digest)
+    );
+
+    agent
+        .handle(inbound("Explain xylem quickly"))
+        .await
+        .expect("handle");
+    assert_eq!(
+        seen_digests.lock().expect("test mutex").as_slice(),
+        &[Some(digest.to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn lesson_research_failure_is_audited_but_does_not_block_the_lesson() {
+    let (agent, transport, state) = agent_with(FailingResearchDriver);
+    let lesson = topic("failed-research-topic", "JAMB Biology: Respiration");
+
+    assert!(agent.open_topic(&lesson).await.expect("open"));
+    assert_eq!(transport.sent().len(), 1);
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "lesson.research.failed")
+    );
+    let session = state
+        .load_session(&lesson.chat)
+        .await
+        .expect("load")
+        .expect("session");
+    assert!(session.lesson_research.is_none());
 }
 
 #[tokio::test]

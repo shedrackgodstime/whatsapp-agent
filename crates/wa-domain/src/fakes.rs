@@ -622,6 +622,7 @@ pub fn sample_request() -> TutorRequest {
         summary: crate::model::SessionSummary::default(),
         open_question: None,
         skills: Vec::new(),
+        research_digest: None,
         now: Timestamp::from_secs(1_700_000_000),
         settings: Settings::default(),
     }

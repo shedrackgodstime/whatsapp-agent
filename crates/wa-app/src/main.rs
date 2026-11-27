@@ -18,7 +18,8 @@ use wa_domain::PortResult;
 use wa_domain::config::Settings;
 use wa_domain::fakes::SystemClock;
 use wa_domain::model::{
-    AuditEvent, LessonContext, ResearchCommand, RuntimeEvent, TurnOutcome, TutorRequest,
+    AuditEvent, LessonContext, LessonResearchBundle, ResearchCommand, RuntimeEvent, TurnOutcome,
+    TutorRequest,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, IdGen, InboundStream, SecretReader,
@@ -102,6 +103,14 @@ impl TutorDriver for HotDriver {
     async fn run_research(&self, command: ResearchCommand) -> PortResult<String> {
         let current = self.current.read().expect("driver lock poisoned").clone();
         current.run_research(command).await
+    }
+
+    async fn prepare_lesson_research(
+        &self,
+        context: &LessonContext,
+    ) -> PortResult<LessonResearchBundle> {
+        let current = self.current.read().expect("driver lock poisoned").clone();
+        current.prepare_lesson_research(context).await
     }
 
     async fn compose_lesson(&self, context: &LessonContext) -> PortResult<String> {
@@ -469,6 +478,7 @@ mod tests {
                 one_shot: true,
             },
             skills: Vec::new(),
+            research_digest: None,
             now: Timestamp::from_secs(1_700_000_000),
             settings: Settings::default(),
         }

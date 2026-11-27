@@ -279,6 +279,16 @@ impl Agent {
             .await?;
         // Loaded from local operator files, never from the inbound message.
         let skills = self.skills.load()?;
+        let research_digest = session
+            .lesson_research
+            .as_ref()
+            .filter(|bundle| {
+                topic
+                    .as_ref()
+                    .is_some_and(|current| bundle.topic_id == current.id)
+            })
+            .map(|bundle| bundle.digest.clone())
+            .filter(|digest| !digest.trim().is_empty());
         let request = TutorRequest {
             environment: CapabilityContext::with_capability_discovery(
                 &inbound,
@@ -292,6 +302,7 @@ impl Agent {
             summary: session.summary.clone(),
             open_question: prior_question.clone(),
             skills,
+            research_digest,
             now,
             settings: settings.clone(),
         };
@@ -1000,6 +1011,8 @@ fn audit_report(
     let facts = [
         "turn.driven",
         "turn.failed",
+        "lesson.research",
+        "lesson.research.failed",
         "send",
         "reaction.sent",
         "approval.requested",
@@ -1209,12 +1222,39 @@ impl LessonWriter for Agent {
         let _guard = chat_lock.lock().await;
 
         let skills = self.skills.load()?;
-        let context = LessonContext {
+        let mut context = LessonContext {
             topic: topic.clone(),
             skills,
+            research_digest: None,
             now: self.clock.now(),
             settings,
         };
+        // Prepare trusted evidence before the opening is written. A research
+        // failure must not stop the lesson: the brief and trusted skills remain.
+        let bundle = match self.driver.prepare_lesson_research(&context).await {
+            Ok(bundle) => bundle,
+            Err(err) => {
+                tracing::warn!(%err, topic = %topic.id, "lesson research failed; continuing");
+                self.audit(
+                    Some(topic.chat.clone()),
+                    "lesson.research.failed",
+                    bounded(err.to_string(), 300).unwrap_or_default(),
+                )
+                .await
+                .map_err(port_error)?;
+                wa_domain::model::LessonResearchBundle::empty(topic.id.clone(), self.clock.now())
+            }
+        };
+        if bundle.topic_id == topic.id && !bundle.digest.trim().is_empty() {
+            context.research_digest = Some(bundle.digest.clone());
+        }
+        self.audit(
+            Some(topic.chat.clone()),
+            "lesson.research",
+            format!("findings={}", bundle.findings.len()),
+        )
+        .await
+        .map_err(port_error)?;
         let text = self.driver.compose_lesson(&context).await?;
         let text = present(text, MAX_LESSON_CHARS).ok_or_else(|| {
             PortError::Invalid(format!("lesson {} produced empty text", topic.id))
@@ -1235,14 +1275,29 @@ impl LessonWriter for Agent {
         session.topic_id = Some(topic.id.clone());
         session.summary = lesson_summary(topic);
         session.open_question = None;
+        session.lesson_research = if bundle.topic_id == topic.id && !bundle.digest.trim().is_empty()
+        {
+            Some(bundle.clone())
+        } else {
+            None
+        };
         session.updated_at = now;
-        let opened = self.session_event(
+        let mut opening_events = vec![self.session_event(
+            &topic.chat,
+            SessionEventKind::ToolResult,
+            format!(
+                "Lesson research for {}: {} source(s)",
+                topic.id,
+                bundle.findings.len()
+            ),
+        )];
+        opening_events.push(self.session_event(
             &topic.chat,
             SessionEventKind::TopicOpened,
             format!("{}: {}", topic.id, topic.title),
-        );
+        ));
         self.state
-            .append_session_events(&topic.chat, &[opened])
+            .append_session_events(&topic.chat, &opening_events)
             .await?;
         self.state.save_session(&session).await?;
 

@@ -253,7 +253,9 @@ A provisional `config/skills/lesson-opening-style/SKILL.md` already captures the
 first operator sample for opening a lesson. It is a pattern, not a script; more
 samples can refine it later. A separate `config/skills/approved-links/SKILL.md`
 holds the exact promotional URLs the operator wants used. Promotion is one short
-footer after the teaching, never invented from group text.
+footer after the teaching, never invented from group text. A third file,
+`config/skills/research-seeds/SKILL.md`, holds exact public URLs to review before
+a lesson opens; it is a research source list, not a promotion list.
 
 The lesson plan lives in `config/topics.json` (schema v1). Each row binds one
 lesson to one destination `chat` with a `brief` and either RFC 3339
@@ -268,12 +270,15 @@ to reopen a `Done` one-shot; create a new topic id. Cron expressions fail closed
 (ADR-0019, ADR-0021).
 
 The brief is not a script. On a due tick, `LessonWriter` loads `AGENTS.md` and
-skills, then asks the model to write and send the lesson. It may call
-`web_search` or `fetch_url` a bounded number of times before answering, and the
-opening ends naturally. Student replies are screened first; accepted replies are
-quote-bound to the exact inbound message, and the driver reads durable session
-events to decide whether to explain, affirm, clarify, summarize, ask one useful
-question, or stay quiet (ADR-0025).
+skills, prepares lesson research from the trusted seed URLs and the brief, then
+asks the model to write and send the lesson (ADR-0032). The research stage uses
+the same bounded public web tools as the model, keeps a compact digest with exact
+source URLs on the session, and injects that digest into the opening and later
+turns for the same topic. Research failure is audited but does not stop the
+lesson. The opening ends naturally. Student replies are screened first; accepted
+replies are quote-bound to the exact inbound message, and the driver reads
+durable session events to decide whether to explain, affirm, clarify, summarize,
+ask one useful question, or stay quiet (ADR-0025).
 
 ## Local service shape
 

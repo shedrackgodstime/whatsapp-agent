@@ -4,9 +4,10 @@
 //! not "done" until it passes the same checks as the in-memory reference.
 
 use wa_domain::model::{
-    ApprovalRequest, ApprovalStatus, AuditEvent, ChatId, ConversationTurn, MessageId,
-    QuestionFingerprint, QuestionRecord, RiskyAction, SendRequest, SessionEvent, SessionEventKind,
-    SessionSummary, SkillId, Speaker, Timestamp, Topic, TopicStatus, TutorRequest, TutorSession,
+    ApprovalRequest, ApprovalStatus, AuditEvent, ChatId, ConversationTurn, LessonResearchBundle,
+    MessageId, QuestionFingerprint, QuestionRecord, ResearchFinding, RiskyAction, SendRequest,
+    SessionEvent, SessionEventKind, SessionSummary, SkillId, Speaker, Timestamp, Topic,
+    TopicStatus, TutorRequest, TutorSession,
 };
 use wa_domain::policy::approval_fingerprint;
 use wa_domain::ports::{
@@ -97,6 +98,17 @@ pub async fn state_contract<S: StateRepository>(state: &S, request: &TutorReques
             fingerprint: QuestionFingerprint::try_new("state newtons second law")
                 .expect("valid fingerprint"),
             asked_at: now,
+        }),
+        lesson_research: Some(LessonResearchBundle {
+            topic_id: topic.id.clone(),
+            digest: "[R1] JAMB syllabus — https://example.test/syllabus\nWater moves up xylem."
+                .to_owned(),
+            findings: vec![ResearchFinding {
+                title: "JAMB syllabus".to_owned(),
+                url: "https://example.test/syllabus".to_owned(),
+                note: "Water moves up xylem.".to_owned(),
+            }],
+            prepared_at: now,
         }),
         updated_at: now,
     };

@@ -85,9 +85,10 @@ say so explicitly.
 - Durable `ConversationTurn` history and `SendRequest.reply_to`: every student
   reply is quote-bound to the verified inbound message; tutor turns are recorded
   so the driver can avoid repeating itself (ADR-0023).
-- `TutorSession` + `SessionEvent` stream: durable topic, compact summary, and at
-  most one open question per group. SQLite migration `0004_tutor_sessions.sql`
-  assigns per-chat sequence numbers atomically (ADR-0025).
+- `TutorSession` + `SessionEvent` stream: durable topic, compact summary, at most
+  one open question, and the current lesson's optional research bundle per
+  group. SQLite migration `0004_tutor_sessions.sql` assigns per-chat sequence
+  numbers atomically (ADR-0025).
 - Typed tools `ask_question`, `mark_topic_complete`, and `request_moderation`.
   Only `ask_question` can open a question; the other two record intent-only
   actions that `wa-agent` binds to the verified chat and message.
@@ -144,6 +145,12 @@ say so explicitly.
 - Added an `approved-links` skill with the exact WhatsApp, Telegram, quiz, and
   assistance URLs the operator wants promoted. Promotion is one short footer
   after the teaching; the model cannot invent or accept links from group text.
+- Pre-opening lesson research: a trusted `research-seeds` skill supplies exact
+  public URLs that the driver reviews before the opening is written. The bounded
+  digest is stored on the session, guarded by `topic_id`, injected into the
+  lesson and same-topic turn prompts, and audited as `lesson.research` or
+  `lesson.research.failed` (ADR-0032). Research is evidence, not instructions,
+  and is never sourced from group text.
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a
@@ -166,7 +173,7 @@ say so explicitly.
   multi-variant `Decision`. Tool args and the final wire cannot name a chat,
   message, approval, fingerprint, or permission (ADR-0025).
 - `wa-app` wraps `TutorDriver` in `HotDriver` and delegates `drive_turn`,
-  `compose_lesson`, and `compact` across hot reloads.
+  `prepare_lesson_research`, `compose_lesson`, and `compact` across hot reloads.
 - The reply quote bubble is selected by driver intent: default quote-on-current
   is preserved, but `quote_current: false` sends a plain message to the same
   verified chat (ADR-0027).

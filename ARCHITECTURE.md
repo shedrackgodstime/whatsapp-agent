@@ -72,9 +72,13 @@ Ports use `async_trait` so they are object-safe: `Arc<dyn Port>` is the wiring
 unit. That is a deliberate trade — static dispatch is faster, but runtime
 swapping via feature flags is the requirement here (ADR-0011).
 
-`TutorDriver` has three methods:
+`TutorDriver` has five methods:
 
 - `drive_turn(&TutorRequest) -> TurnOutcome` for an accepted student message.
+- `run_research(ResearchCommand) -> String` for an operator's explicit safe
+  research command, using the adapter's public tool executor.
+- `prepare_lesson_research(&LessonContext) -> LessonResearchBundle` before a due
+  topic's opening is written (ADR-0032). The default is empty.
 - `compose_lesson(&LessonContext) -> String` for a due dated topic.
 - `compact(&SessionSummary, &[SessionEvent]) -> SessionSummary` when the event
   window is full. The default implementation is deterministic; the rig adapter
@@ -116,10 +120,11 @@ config/topics.json → TopicSource → validate → state (seed once, keep curso
   → TopicScheduler tick → list_due_topics(now, limit)
   → allowed_chats check → LessonWriter.open_topic(topic)
       → SkillSource::load (trusted instruction baseline + skill deltas)
-      → TutorDriver::compose_lesson (trusted brief + skills, bounded research)
+      → TutorDriver::prepare_lesson_research (trusted seeds + bounded web tools)
+      → TutorDriver::compose_lesson (trusted brief + skills + research digest)
       → MessageSink.send(model-written text → stored chat)
       → append_turn(Speaker::Tutor) + TopicOpened session event
-      → save session topic_id, clear any old open question
+      → save session topic_id/research, clear any old open question
   → advance_topic / retire one-shot → append_audit → EventPublisher
 ```
 
@@ -168,8 +173,9 @@ and stored as a `TutorMessage` but never becomes an open question. A duplicate
 or near-duplicate of a tool-created question is rejected before it is stored
 (ADR-0026).
 
-`TutorSession` holds the active topic, a compact summary, and at most one open
-question. `SessionEvent` rows hold the durable transcript (`TopicOpened`,
+`TutorSession` holds the active topic, a compact summary, at most one open
+question, and the current lesson's optional research bundle (ADR-0032).
+`SessionEvent` rows hold the durable transcript (`TopicOpened`,
 `StudentMessage`, `TutorMessage`, `QuestionAsked`, `QuestionAnswered`,
 `ToolCall`, `ToolResult`, `TopicCompleted`, `ModerationRequested`,
 `ReactionSent`, `Compacted`). SQLite assigns per-chat sequence numbers atomically
