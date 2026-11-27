@@ -7,6 +7,9 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0038 binds moderation approvals to the current turn's opaque message or
+  actor ref, and carries that target in the bound state mutation. No raw identity
+  enters the approval or model-facing action.
 - ADR-0037 defines typed state and approval persistence: one
   `TypedStateRepository`, migration 0006, fingerprint-bound approvals carrying
   their concrete bound action, deterministic topic refs, and append-only trace

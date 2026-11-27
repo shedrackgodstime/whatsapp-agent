@@ -49,3 +49,4 @@ fallback.
 | [0035](0035-typed-observation-persistence.md) | Typed observation and trace persistence | Accepted (Phase 1 store and gate) |
 | [0036](0036-clean-cutover-and-legacy-retirement.md) | Clean cutover and legacy retirement | Accepted (amends Phases 2–7; schema v5) |
 | [0037](0037-typed-state-and-approval-persistence.md) | Typed state and approval persistence | Accepted (typed repository, migration 0006, bound approvals) |
+| [0038](0038-moderation-target-binding.md) | Moderation target binding | Accepted (current-turn opaque targets, bound mutations) |
