@@ -43,14 +43,19 @@ pub enum ControlCommand {
     Moderate { action: ModAction },
 }
 
+/// Match a transport-verified sender against the configured operator identities.
+/// This is pure identity comparison; it never reads message text.
+pub fn sender_matches_control(sender: &str, settings: &Settings) -> bool {
+    settings
+        .control_senders
+        .iter()
+        .any(|allowed| phone_identity(allowed) == phone_identity(sender))
+}
+
 /// True only for a verified, non-self operator sender. The use case also uses
 /// this to decide whether the model may discuss the trusted tool catalog.
 pub fn is_control_sender(inbound: &Inbound, settings: &Settings) -> bool {
-    !inbound.flags.from_me
-        && settings
-            .control_senders
-            .iter()
-            .any(|allowed| phone_identity(allowed) == phone_identity(inbound.sender.as_str()))
+    !inbound.flags.from_me && sender_matches_control(inbound.sender.as_str(), settings)
 }
 
 /// Parse a chat control command. Unauthorized, malformed, or self-authored text

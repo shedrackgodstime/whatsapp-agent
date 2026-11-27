@@ -2,7 +2,7 @@
 # Unknown keys are rejected at startup. schema_version must match the binary.
 # API keys are never written here: only the env var names are stored below.
 
-schema_version = 3
+schema_version = 4
 default_model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
 
 # Empty list means "allow all". In production, list exact group/PN JIDs.
@@ -75,3 +75,14 @@ max_reconnect_delay_secs = 60
 drain_timeout_secs = 10
 skip_history_sync = true
 auto_mark_read = false
+
+# Typed redesign gates (ADR-0033/0034). All legacy keeps the current live path.
+# Only local config edits or the authenticated admin API may change these.
+[redesign]
+observation = "legacy"
+memory = "legacy"
+actions = "legacy"
+driver = "legacy"
+trace = "legacy"
+presence_fresh_line_window_secs = 900
+presence_ping_confidence_threshold = 80

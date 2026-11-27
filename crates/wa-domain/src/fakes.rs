@@ -8,16 +8,22 @@ use async_trait::async_trait;
 
 use crate::config::Settings;
 use crate::error::PortResult;
+use crate::model::ChatKind;
 use crate::model::{
     ApprovalRequest, ApprovalStatus, AuditEvent, CapabilityContext, ChatId, ConversationTurn,
     GroupInfo, Inbound, JobId, MessageId, Participant, ReactionRequest, Role, RuntimeEvent,
     ScheduledSend, SendReceipt, SendRequest, SessionEvent, Skill, SkillId, Timestamp, Topic,
     TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
+use crate::observation::{
+    ActorClass, CapabilityView, ContentKind, EvidenceRef, LabeledText, MessageFlagsView,
+    OpaqueActorRef, OpaqueChatRef, OpaqueMessageRef, OpaqueRef, SenderForm, SourceSurface,
+    TraceRecord, TraceRef, TrustLabel, TutorObservation,
+};
 use crate::ports::{
     Clock, ConfigProvider, EventPublisher, GroupMutator, GroupReader, IdGen, InboundStream,
-    LessonWriter, MessageSink, ReactionSink, ScheduleSink, SecretReader, SkillSource,
-    StateRepository, TopicSource, TutorDriver,
+    LessonWriter, MessageSink, ObservationStore, ReactionSink, ScheduleSink, SecretReader,
+    SkillSource, StateRepository, TopicSource, TutorDriver,
 };
 
 /// Wall-clock implementation used by the composition root.
@@ -220,6 +226,9 @@ struct StateInner {
     session_events: HashMap<String, Vec<SessionEvent>>,
     audit: Vec<AuditEvent>,
     approvals: HashMap<String, ApprovalRequest>,
+    observations: HashMap<(String, u64, String), String>,
+    traces: HashMap<String, TraceRecord>,
+    trace_sequences: HashMap<u64, String>,
 }
 
 #[derive(Debug, Default)]
@@ -512,6 +521,109 @@ impl StateRepository for InMemoryState {
     }
 }
 
+fn typed_observation_key(observation: &TutorObservation) -> PortResult<(String, u64, String)> {
+    let surface = serde_json::to_string(&observation.source_surface)
+        .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
+    Ok((
+        observation.trace_ref.as_str().to_owned(),
+        observation.sequence,
+        surface,
+    ))
+}
+
+#[async_trait]
+impl ObservationStore for InMemoryState {
+    async fn append_observation(&self, observation: &TutorObservation) -> PortResult<()> {
+        let key = typed_observation_key(observation)?;
+        let payload = serde_json::to_string(observation)
+            .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
+        let mut inner = self.inner.lock().expect("test mutex");
+        if let Some(existing) = inner.observations.get(&key) {
+            return if existing == &payload {
+                Ok(())
+            } else {
+                Err(crate::error::PortError::Invalid(
+                    "conflicting observation append".to_owned(),
+                ))
+            };
+        }
+        inner.observations.insert(key, payload);
+        Ok(())
+    }
+
+    async fn observation(
+        &self,
+        trace_ref: &TraceRef,
+        sequence: u64,
+    ) -> PortResult<Option<TutorObservation>> {
+        let inner = self.inner.lock().expect("test mutex");
+        let surfaces: Vec<String> = inner
+            .observations
+            .keys()
+            .filter(|(stored_ref, stored_sequence, _)| {
+                stored_ref == trace_ref.as_str() && *stored_sequence == sequence
+            })
+            .map(|(_, _, surface)| surface.clone())
+            .collect();
+        let Some(surface) = surfaces.first() else {
+            return Ok(None);
+        };
+        let payload = inner
+            .observations
+            .get(&(trace_ref.as_str().to_owned(), sequence, surface.clone()))
+            .expect("discovered observation key");
+        serde_json::from_str(payload)
+            .map(Some)
+            .map_err(|err| crate::error::PortError::Backend(err.to_string()))
+    }
+
+    async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        if let Some(existing) = inner.traces.get(trace.trace_ref.as_str()) {
+            return if existing == trace {
+                Ok(())
+            } else {
+                Err(crate::error::PortError::Invalid(
+                    "conflicting trace append".to_owned(),
+                ))
+            };
+        }
+        if let Some(existing_ref) = inner.trace_sequences.get(&trace.sequence_for_lookup())
+            && existing_ref != trace.trace_ref.as_str()
+        {
+            return Err(crate::error::PortError::Invalid(
+                "two traces for one sequence".to_owned(),
+            ));
+        }
+        inner.trace_sequences.insert(
+            trace.sequence_for_lookup(),
+            trace.trace_ref.as_str().to_owned(),
+        );
+        inner
+            .traces
+            .insert(trace.trace_ref.as_str().to_owned(), trace.clone());
+        Ok(())
+    }
+
+    async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .traces
+            .get(trace_ref.as_str())
+            .cloned())
+    }
+
+    async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>> {
+        let inner = self.inner.lock().expect("test mutex");
+        let Some(trace_ref) = inner.trace_sequences.get(&sequence) else {
+            return Ok(None);
+        };
+        Ok(inner.traces.get(trace_ref).cloned())
+    }
+}
+
 /// Skill source for tests. Production skills come from `wa-config::FileSkillSource`.
 #[derive(Debug, Default)]
 pub struct FixedSkills(pub Vec<Skill>);
@@ -599,6 +711,51 @@ pub struct FixedSecrets(pub HashMap<String, String>);
 impl SecretReader for FixedSecrets {
     fn read(&self, name: &str) -> Option<String> {
         self.0.get(name).cloned()
+    }
+}
+
+/// Deterministic typed observation for adapter conformance tests. It carries
+/// only opaque refs and labeled text, never a raw WhatsApp identity.
+pub fn sample_observation(source: SourceSurface, sequence: u64) -> TutorObservation {
+    TutorObservation {
+        sequence,
+        observed_at: Timestamp::from_secs(1_700_000_000),
+        source_surface: source,
+        chat_ref: OpaqueChatRef::new(1, 1),
+        chat_kind: ChatKind::Group,
+        actor: ActorClass::KnownStudent,
+        actor_ref: OpaqueActorRef::new(1, 2),
+        sender_form: SenderForm::Pn,
+        push_name: None,
+        is_from_me: false,
+        content: ContentKind::Text {
+            body: LabeledText::new(
+                "typed observation sample",
+                TrustLabel::DirectGroupText,
+                OpaqueRef::Message(OpaqueMessageRef::new(1, 3)),
+            ),
+            link_preview: None,
+        },
+        quoted: None,
+        mentions: Vec::new(),
+        flags: MessageFlagsView::default(),
+        ephemeral_expiration: None,
+        capability: CapabilityView {
+            can_reply: true,
+            can_react: false,
+            allowed_emojis: Vec::new(),
+            can_research: false,
+            can_ask_question: false,
+            can_complete_topic: false,
+            can_request_moderation: false,
+            approval_required: Vec::new(),
+            proof_refs: Vec::new(),
+            source_ref: EvidenceRef::new(1, 4),
+            version: "4:test".to_owned(),
+        },
+        discourse: None,
+        evidence_refs: Vec::new(),
+        trace_ref: TraceRef::new(1, sequence),
     }
 }
 

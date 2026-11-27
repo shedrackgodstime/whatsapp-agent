@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use wa_domain::PortResult;
 use wa_domain::config::Settings;
@@ -21,13 +21,21 @@ use wa_domain::model::{
 use wa_domain::ports::{
     GroupMutator, GroupReader, InboundStream, MessageSink, ReactionSink, ScheduleSink,
 };
-use whatsrust::bridge::{BridgeConfig, BridgeState, WhatsAppBridge, WhatsAppInbound};
+use whatsrust::bridge::{
+    BridgeConfig, BridgeState, PresenceEvent, WhatsAppBridge, WhatsAppInbound,
+};
+use whatsrust::bridge_events::BridgeEvent;
 use whatsrust::outbound::{LinkPreview, OutboundOpKind, ReplyPayload, TextPayload};
+
+use crate::observation::ObservationMapper;
 
 /// A live bridge and the inbound channel it feeds.
 pub struct WhatsAppTransport {
     bridge: Arc<WhatsAppBridge>,
     inbound: Mutex<mpsc::Receiver<WhatsAppInbound>>,
+    presence: Mutex<mpsc::Receiver<PresenceEvent>>,
+    events: Mutex<broadcast::Receiver<Arc<BridgeEvent>>>,
+    observation: ObservationMapper,
     cancel: CancellationToken,
 }
 
@@ -35,16 +43,23 @@ impl WhatsAppTransport {
     /// Start the bridge in the background. Pairing/connection continues
     /// asynchronously; use `state()` to observe progress.
     pub fn start(settings: &Settings) -> PortResult<Self> {
-        let config = bridge_config(settings);
+        // Presence is a real in-process bridge surface. Wiring it here keeps it
+        // available as a typed observation source without a second session.
+        let (presence_tx, presence_rx) = mpsc::channel(256);
+        let config = bridge_config(settings, presence_tx);
         prepare_db_path(&config.db_path)?;
 
         let (tx, rx) = mpsc::channel(256);
         let cancel = CancellationToken::new();
         let bridge = WhatsAppBridge::start(config, tx, cancel.clone());
+        let events = bridge.subscribe_events();
 
         Ok(Self {
             bridge: Arc::new(bridge),
             inbound: Mutex::new(rx),
+            presence: Mutex::new(presence_rx),
+            events: Mutex::new(events),
+            observation: ObservationMapper::new(settings),
             cancel,
         })
     }
@@ -66,6 +81,32 @@ impl WhatsAppTransport {
     pub async fn wait_stopped(&self, timeout: Duration) -> bool {
         self.bridge.wait_stopped(timeout).await
     }
+
+    /// Next presence fact from the embedded bridge. No polling, no second
+    /// session, and no WhatsApp message is sent to obtain it.
+    pub async fn next_presence(&self) -> Option<PresenceEvent> {
+        self.presence.lock().await.recv().await
+    }
+
+    /// Next unified bridge event, including outbound status. This is a
+    /// projection of the same in-process bus the inbound channel uses.
+    pub async fn next_bridge_event(&self) -> Option<Arc<BridgeEvent>> {
+        self.events.lock().await.recv().await.ok()
+    }
+
+    /// Typed perception surface. Currently used for binder-only job mapping;
+    /// the legacy inbound path remains the live reasoning path until the gate
+    /// is flipped in a later phase.
+    pub fn observation(&self) -> &ObservationMapper {
+        &self.observation
+    }
+
+    fn bind_job(&self, job: &JobId, chat: &ChatId) {
+        if let Ok(raw_id) = job.as_str().parse::<i64>() {
+            let chat_ref = self.observation.binder().chat_ref(chat.as_str());
+            self.observation.binder().bind_job(raw_id, chat_ref);
+        }
+    }
 }
 
 fn prepare_db_path(path: &Path) -> PortResult<()> {
@@ -83,7 +124,7 @@ fn prepare_db_path(path: &Path) -> PortResult<()> {
     Ok(())
 }
 
-fn bridge_config(settings: &Settings) -> BridgeConfig {
+fn bridge_config(settings: &Settings, presence_tx: mpsc::Sender<PresenceEvent>) -> BridgeConfig {
     let wa = &settings.whatsapp;
     BridgeConfig {
         bridge_id: wa.bridge_id.clone(),
@@ -97,6 +138,7 @@ fn bridge_config(settings: &Settings) -> BridgeConfig {
         drain_timeout_secs: wa.drain_timeout_secs,
         skip_history_sync: wa.skip_history_sync,
         auto_mark_read: wa.auto_mark_read,
+        presence_tx: Some(presence_tx),
         ..BridgeConfig::default()
     }
 }
@@ -273,6 +315,7 @@ impl MessageSink for WhatsAppTransport {
                 .map_err(|err| bridge_error("enqueue text", err))?;
             job_id(queued)?
         };
+        self.bind_job(&job, &request.chat);
         Ok(SendReceipt {
             job,
             accepted_at: Timestamp::from_secs(now_secs()),
@@ -312,8 +355,10 @@ impl ScheduleSink for WhatsAppTransport {
             .enqueue_op_at(request.chat.as_str(), kind, &payload, None, at.as_secs())
             .await
             .map_err(|err| bridge_error("enqueue scheduled message", err))?;
+        let job = job_id(queued)?;
+        self.bind_job(&job, &request.chat);
         Ok(ScheduledSend {
-            job: job_id(queued)?,
+            job,
             request: request.clone(),
             at,
         })
@@ -508,7 +553,9 @@ mod tests {
         settings.whatsapp.db_path = "var/live.db".to_owned();
         settings.whatsapp.send_burst = 9;
         settings.whatsapp.allowed_numbers = vec!["2349122627494".to_owned()];
-        let config = bridge_config(&settings);
+        let (presence_tx, _presence_rx) = mpsc::channel(4);
+        let config = bridge_config(&settings, presence_tx);
+        assert!(config.presence_tx.is_some());
         assert_eq!(config.db_path, Path::new("var/live.db"));
         assert_eq!(config.send_burst, 9);
         assert_eq!(config.allowed_numbers, settings.whatsapp.allowed_numbers);

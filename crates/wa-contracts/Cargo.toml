@@ -9,6 +9,7 @@ description = "Shared conformance checks every adapter must pass."
 
 [dependencies]
 wa-domain.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

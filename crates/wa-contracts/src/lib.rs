@@ -15,6 +15,10 @@ use wa_domain::ports::{
     TutorDriver,
 };
 
+pub mod observation;
+
+pub use observation::observation_store_contract;
+
 /// The driver must return a usable outcome and must not invent empty text.
 pub async fn driver_contract<D: TutorDriver>(driver: &D, request: &TutorRequest) {
     let outcome = driver

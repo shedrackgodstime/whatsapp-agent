@@ -1,0 +1,172 @@
+{
+  "cases": [
+    {
+      "name": "msg-112-newtons-laws",
+      "sequence": 112,
+      "source_surface": "whatsapp_inbound",
+      "actor": "self_message",
+      "kind": "text",
+      "body_trust": "self_message",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "msg-113-reply-to-112",
+      "sequence": 113,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "text",
+      "body_trust": "direct_group_text",
+      "referent_status": "resolved",
+      "referent_trust": "self_message",
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "msg-359-search-dump",
+      "sequence": 359,
+      "source_surface": "whatsapp_inbound",
+      "actor": "self_message",
+      "kind": "text",
+      "body_trust": "self_message",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "msg-422-reply-to-359",
+      "sequence": 422,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "text",
+      "body_trust": "direct_group_text",
+      "referent_status": "resolved",
+      "referent_trust": "tool_evidence",
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "bare-question-mark",
+      "sequence": 500,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "text",
+      "body_trust": "direct_group_text",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": "presence_ping",
+      "command_kind": null
+    },
+    {
+      "name": "operator-react-thumbs-up",
+      "sequence": 501,
+      "source_surface": "whatsapp_inbound",
+      "actor": "verified_operator",
+      "kind": "control",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": "react"
+    },
+    {
+      "name": "operator-malformed-react",
+      "sequence": 502,
+      "source_surface": "whatsapp_inbound",
+      "actor": "verified_operator",
+      "kind": "text",
+      "body_trust": "direct_group_text",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "reaction-only",
+      "sequence": 503,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "reaction_added",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "media-caption",
+      "sequence": 504,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "caption",
+      "body_trust": "direct_group_text",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "edit",
+      "sequence": 505,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "edit",
+      "body_trust": "direct_group_text",
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "revoke",
+      "sequence": 506,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "revoke",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "delivery-receipt",
+      "sequence": 507,
+      "source_surface": "whatsapp_inbound",
+      "actor": "known_student",
+      "kind": "delivery_receipt",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "outbound-status",
+      "sequence": null,
+      "source_surface": "outbound_status",
+      "actor": "self_message",
+      "kind": "outbound_status",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    },
+    {
+      "name": "presence-composing",
+      "sequence": null,
+      "source_surface": "presence_channel",
+      "actor": "unknown",
+      "kind": "presence",
+      "body_trust": null,
+      "referent_status": null,
+      "referent_trust": null,
+      "discourse_kind": null,
+      "command_kind": null
+    }
+  ]
+}

@@ -1,0 +1,270 @@
+{
+  "cases": [
+    {
+      "name": "msg-112-newtons-laws",
+      "event": {
+        "type": "inbound",
+        "sequence": 112,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_112",
+        "sender": "2349000000001@s.whatsapp.net",
+        "sender_raw": "2349000000001@s.whatsapp.net",
+        "push_name": "Tutor",
+        "timestamp": 1762000000,
+        "is_from_me": true,
+        "is_group": true,
+        "content": {
+          "type": "text",
+          "body": "Newton's Laws: an object stays at rest unless a net force acts on it."
+        }
+      }
+    },
+    {
+      "name": "msg-113-reply-to-112",
+      "event": {
+        "type": "inbound",
+        "sequence": 113,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_113",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762000060,
+        "is_from_me": false,
+        "is_group": true,
+        "reply_to": {
+          "stanza_id": "RAW_MSG_112",
+          "participant": "2349000000001@s.whatsapp.net",
+          "quoted_text": "Newton's Laws: an object stays at rest unless a net force acts on it."
+        },
+        "content": {
+          "type": "text",
+          "body": "I don't understand this"
+        }
+      }
+    },
+    {
+      "name": "msg-359-search-dump",
+      "event": {
+        "type": "inbound",
+        "sequence": 359,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_359",
+        "sender": "2349000000001@s.whatsapp.net",
+        "sender_raw": "2349000000001@s.whatsapp.net",
+        "push_name": "Tutor",
+        "timestamp": 1762001000,
+        "is_from_me": true,
+        "is_group": true,
+        "content": {
+          "type": "text",
+          "body": "SEARCH — jamb past questions\n{\"answer\":null,\"partial\":true}"
+        }
+      },
+      "prior_tool_evidence": true
+    },
+    {
+      "name": "msg-422-reply-to-359",
+      "event": {
+        "type": "inbound",
+        "sequence": 422,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_422",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762002000,
+        "is_from_me": false,
+        "is_group": true,
+        "reply_to": {
+          "stanza_id": "RAW_MSG_359",
+          "participant": "2349000000001@s.whatsapp.net",
+          "quoted_text": "SEARCH — jamb past questions\n{\"answer\":null,"
+        },
+        "content": {
+          "type": "text",
+          "body": "Can you explain this please"
+        }
+      }
+    },
+    {
+      "name": "bare-question-mark",
+      "event": {
+        "type": "inbound",
+        "sequence": 500,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_500",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003000,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "text",
+          "body": "?"
+        }
+      }
+    },
+    {
+      "name": "operator-react-thumbs-up",
+      "event": {
+        "type": "inbound",
+        "sequence": 501,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_501",
+        "sender": "2349000000009@s.whatsapp.net",
+        "sender_raw": "2349000000009@s.whatsapp.net",
+        "push_name": "Operator",
+        "timestamp": 1762003100,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "text",
+          "body": "/react 👍"
+        }
+      }
+    },
+    {
+      "name": "operator-malformed-react",
+      "event": {
+        "type": "inbound",
+        "sequence": 502,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_502",
+        "sender": "2349000000009@s.whatsapp.net",
+        "sender_raw": "2349000000009@s.whatsapp.net",
+        "push_name": "Operator",
+        "timestamp": 1762003200,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "text",
+          "body": "/react to this"
+        }
+      }
+    },
+    {
+      "name": "reaction-only",
+      "event": {
+        "type": "inbound",
+        "sequence": 503,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_503",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003300,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "reaction_added",
+          "target_id": "RAW_MSG_112",
+          "target_sender": "2349000000001@s.whatsapp.net",
+          "emoji": "👍"
+        }
+      }
+    },
+    {
+      "name": "media-caption",
+      "event": {
+        "type": "inbound",
+        "sequence": 504,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_504",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003400,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "image",
+          "mime": "image/jpeg",
+          "caption": "Is this mitosis?",
+          "width": 640,
+          "height": 480
+        }
+      }
+    },
+    {
+      "name": "edit",
+      "event": {
+        "type": "inbound",
+        "sequence": 505,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_505",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003500,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "edit",
+          "target_id": "RAW_MSG_112",
+          "new_text": "Newton's third law?",
+          "mentions": []
+        }
+      }
+    },
+    {
+      "name": "revoke",
+      "event": {
+        "type": "inbound",
+        "sequence": 506,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_506",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003600,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "revoke",
+          "target_id": "RAW_MSG_112"
+        }
+      }
+    },
+    {
+      "name": "delivery-receipt",
+      "event": {
+        "type": "inbound",
+        "sequence": 507,
+        "jid": "120363000000000001@g.us",
+        "id": "RAW_MSG_507",
+        "sender": "2349000000002@s.whatsapp.net",
+        "sender_raw": "2349000000002@s.whatsapp.net",
+        "push_name": "Student",
+        "timestamp": 1762003700,
+        "is_from_me": false,
+        "is_group": true,
+        "content": {
+          "type": "delivery_receipt",
+          "status": "read",
+          "message_ids": ["RAW_MSG_112"]
+        }
+      }
+    },
+    {
+      "name": "outbound-status",
+      "bind_job": true,
+      "event": {
+        "type": "outbound_status",
+        "job_id": 42,
+        "state": "sent",
+        "chat_jid": "120363000000000001@g.us"
+      }
+    },
+    {
+      "name": "presence-composing",
+      "event": {
+        "type": "presence",
+        "state": "composing",
+        "chat_jid": "120363000000000001@g.us",
+        "sender": "2349000000002@s.whatsapp.net"
+      }
+    }
+  ]
+}

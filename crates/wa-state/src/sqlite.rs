@@ -10,12 +10,16 @@ use wa_domain::model::{
     ApprovalRequest, ApprovalStatus, AuditEvent, ChatId, ConversationTurn, Inbound, MessageId,
     SessionEvent, SkillId, Speaker, Timestamp, Topic, TopicStatus, TutorSession,
 };
-use wa_domain::ports::StateRepository;
+use wa_domain::observation::{
+    CorrelationKey, SourceSurface, TraceMode, TraceOutcome, TraceRecord, TraceRef, TutorObservation,
+};
+use wa_domain::ports::{ObservationStore, StateRepository};
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_conversation_turns.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_lesson_state.sql");
 const MIGRATION_0004: &str = include_str!("../migrations/0004_tutor_sessions.sql");
+const MIGRATION_0005: &str = include_str!("../migrations/0005_typed_observations.sql");
 
 #[derive(Debug)]
 pub struct SqliteState {
@@ -106,6 +110,20 @@ impl SqliteState {
             tx.execute_batch(MIGRATION_0004)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (4, 0)",
+                [],
+            )?;
+            tx.commit()?;
+        }
+        let applied: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 5",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied == 0 {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(MIGRATION_0005)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (5, 0)",
                 [],
             )?;
             tx.commit()?;
@@ -587,5 +605,296 @@ impl StateRepository for SqliteState {
         fingerprint: &str,
     ) -> PortResult<Option<ApprovalRequest>> {
         self.transition_approval(id, fingerprint, ApprovalStatus::Denied)
+    }
+}
+
+fn surface_name(surface: SourceSurface) -> &'static str {
+    match surface {
+        SourceSurface::WhatsAppInbound => "whatsapp_inbound",
+        SourceSurface::PresenceChannel => "presence_channel",
+        SourceSurface::OutboundStatus => "outbound_status",
+        SourceSurface::Scheduler => "scheduler",
+        SourceSurface::AdminApi => "admin_api",
+        SourceSurface::ControlParser => "control_parser",
+        _ => "unknown",
+    }
+}
+
+fn parse_surface(raw: &str) -> PortResult<SourceSurface> {
+    match raw {
+        "whatsapp_inbound" => Ok(SourceSurface::WhatsAppInbound),
+        "presence_channel" => Ok(SourceSurface::PresenceChannel),
+        "outbound_status" => Ok(SourceSurface::OutboundStatus),
+        "scheduler" => Ok(SourceSurface::Scheduler),
+        "admin_api" => Ok(SourceSurface::AdminApi),
+        "control_parser" => Ok(SourceSurface::ControlParser),
+        other => Err(wa_domain::PortError::Backend(format!(
+            "unknown stored source surface: {other}"
+        ))),
+    }
+}
+
+fn mode_name(mode: TraceMode) -> &'static str {
+    match mode {
+        TraceMode::Shadow => "shadow",
+        TraceMode::Live => "live",
+        _ => "unknown",
+    }
+}
+
+fn parse_mode(raw: &str) -> PortResult<TraceMode> {
+    match raw {
+        "shadow" => Ok(TraceMode::Shadow),
+        "live" => Ok(TraceMode::Live),
+        other => Err(wa_domain::PortError::Backend(format!(
+            "unknown stored trace mode: {other}"
+        ))),
+    }
+}
+
+fn outcome_name(outcome: TraceOutcome) -> &'static str {
+    match outcome {
+        TraceOutcome::Sent => "sent",
+        TraceOutcome::Silent => "silent",
+        TraceOutcome::Denied => "denied",
+        TraceOutcome::Failed => "failed",
+        TraceOutcome::PendingApproval => "pending_approval",
+        TraceOutcome::Superseded => "superseded",
+        _ => "unknown",
+    }
+}
+
+fn parse_outcome(raw: &str) -> PortResult<TraceOutcome> {
+    match raw {
+        "sent" => Ok(TraceOutcome::Sent),
+        "silent" => Ok(TraceOutcome::Silent),
+        "denied" => Ok(TraceOutcome::Denied),
+        "failed" => Ok(TraceOutcome::Failed),
+        "pending_approval" => Ok(TraceOutcome::PendingApproval),
+        "superseded" => Ok(TraceOutcome::Superseded),
+        other => Err(wa_domain::PortError::Backend(format!(
+            "unknown stored trace outcome: {other}"
+        ))),
+    }
+}
+
+fn correlation_kind(trace: &TraceRecord) -> &'static str {
+    match &trace.correlation_key {
+        CorrelationKey::InboundSequence { .. } => "inbound_sequence",
+        CorrelationKey::Synthetic { .. } => "synthetic",
+        _ => "unknown",
+    }
+}
+
+fn stored_trace_ref(raw: &str) -> PortResult<TraceRef> {
+    let encoded =
+        serde_json::to_string(raw).map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+    serde_json::from_str(&encoded)
+        .map_err(|err| wa_domain::PortError::Backend(format!("stored trace ref: {err}")))
+}
+
+fn trace_from_columns(
+    trace_ref: String,
+    correlation_key: String,
+    source_surface: String,
+    mode: String,
+    outcome: String,
+    created_at: i64,
+) -> PortResult<TraceRecord> {
+    Ok(TraceRecord {
+        trace_ref: stored_trace_ref(&trace_ref)?,
+        correlation_key: serde_json::from_str(&correlation_key)
+            .map_err(|err| wa_domain::PortError::Backend(format!("stored correlation: {err}")))?,
+        source_surface: parse_surface(&source_surface)?,
+        mode: parse_mode(&mode)?,
+        outcome: parse_outcome(&outcome)?,
+        created_at: Timestamp::from_secs(created_at),
+    })
+}
+
+#[async_trait]
+impl ObservationStore for SqliteState {
+    async fn append_observation(&self, observation: &TutorObservation) -> PortResult<()> {
+        let payload = serde_json::to_string(observation)
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        let surface = surface_name(observation.source_surface);
+        let conn = self.conn.lock().expect("state mutex");
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM typed_observations
+                 WHERE trace_ref = ?1 AND sequence = ?2 AND source_surface = ?3",
+                params![
+                    observation.trace_ref.as_str(),
+                    observation.sequence,
+                    surface
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        if let Some(existing) = existing {
+            return if existing == payload {
+                Ok(())
+            } else {
+                Err(wa_domain::PortError::Invalid(
+                    "conflicting observation append".to_owned(),
+                ))
+            };
+        }
+        conn.execute(
+            "INSERT INTO typed_observations (trace_ref, sequence, source_surface, payload)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                observation.trace_ref.as_str(),
+                observation.sequence,
+                surface,
+                payload
+            ],
+        )
+        .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        Ok(())
+    }
+
+    async fn observation(
+        &self,
+        trace_ref: &TraceRef,
+        sequence: u64,
+    ) -> PortResult<Option<TutorObservation>> {
+        let conn = self.conn.lock().expect("state mutex");
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM typed_observations
+                 WHERE trace_ref = ?1 AND sequence = ?2
+                 ORDER BY source_surface LIMIT 1",
+                params![trace_ref.as_str(), sequence],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        raw.map(|payload| {
+            serde_json::from_str(&payload)
+                .map_err(|err| wa_domain::PortError::Backend(format!("typed observation: {err}")))
+        })
+        .transpose()
+    }
+
+    async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()> {
+        let correlation_key = serde_json::to_string(&trace.correlation_key)
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        let correlation_sequence = i64::try_from(trace.sequence_for_lookup()).unwrap_or(i64::MAX);
+        let conn = self.conn.lock().expect("state mutex");
+        let existing: Option<(String, String, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT trace_ref, correlation_key, source_surface, mode, outcome, created_at
+                 FROM typed_traces WHERE trace_ref = ?1",
+                params![trace.trace_ref.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        if let Some((existing_ref, key, surface, mode, outcome, at)) = existing {
+            let stored = trace_from_columns(existing_ref, key, surface, mode, outcome, at)?;
+            return if stored == *trace {
+                Ok(())
+            } else {
+                Err(wa_domain::PortError::Invalid(
+                    "conflicting trace append".to_owned(),
+                ))
+            };
+        }
+        let competing: Option<String> = conn
+            .query_row(
+                "SELECT trace_ref FROM typed_traces WHERE correlation_sequence = ?1 LIMIT 1",
+                params![correlation_sequence],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        if competing.is_some() {
+            return Err(wa_domain::PortError::Invalid(
+                "two traces for one sequence".to_owned(),
+            ));
+        }
+        conn.execute(
+            "INSERT INTO typed_traces
+             (trace_ref, correlation_key, correlation_kind, correlation_sequence,
+              source_surface, mode, outcome, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                trace.trace_ref.as_str(),
+                correlation_key,
+                correlation_kind(trace),
+                correlation_sequence,
+                surface_name(trace.source_surface),
+                mode_name(trace.mode),
+                outcome_name(trace.outcome),
+                trace.created_at.as_secs(),
+            ],
+        )
+        .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        Ok(())
+    }
+
+    async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>> {
+        let conn = self.conn.lock().expect("state mutex");
+        let stored: Option<(String, String, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT trace_ref, correlation_key, source_surface, mode, outcome, created_at
+                 FROM typed_traces WHERE trace_ref = ?1",
+                params![trace_ref.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        stored
+            .map(|(reference, key, surface, mode, outcome, at)| {
+                trace_from_columns(reference, key, surface, mode, outcome, at)
+            })
+            .transpose()
+    }
+
+    async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>> {
+        let conn = self.conn.lock().expect("state mutex");
+        let stored: Option<(String, String, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT trace_ref, correlation_key, source_surface, mode, outcome, created_at
+                 FROM typed_traces WHERE correlation_sequence = ?1 ORDER BY trace_ref LIMIT 1",
+                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
+        stored
+            .map(|(reference, key, surface, mode, outcome, at)| {
+                trace_from_columns(reference, key, surface, mode, outcome, at)
+            })
+            .transpose()
     }
 }

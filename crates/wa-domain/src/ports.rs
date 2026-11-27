@@ -14,6 +14,7 @@ use crate::model::{
     RuntimeEvent, ScheduledSend, SendReceipt, SendRequest, SessionEvent, SessionSummary, Skill,
     SkillId, Timestamp, Topic, TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
+use crate::observation::{TraceRecord, TraceRef, TutorObservation};
 
 /// Inbound events from a chat transport.
 #[async_trait]
@@ -193,6 +194,27 @@ pub trait StateRepository: Send + Sync {
         id: &str,
         fingerprint: &str,
     ) -> PortResult<Option<ApprovalRequest>>;
+}
+
+/// Append-only typed perception and trace headers (ADR-0035).
+///
+/// This is deliberately separate from `StateRepository`: legacy adapters keep
+/// compiling unchanged, and the typed path never writes raw WhatsApp identity.
+#[async_trait]
+pub trait ObservationStore: Send + Sync {
+    /// Append one immutable observation. Repeating the same value is a no-op;
+    /// changing an existing key is rejected.
+    async fn append_observation(&self, observation: &TutorObservation) -> PortResult<()>;
+    async fn observation(
+        &self,
+        trace_ref: &TraceRef,
+        sequence: u64,
+    ) -> PortResult<Option<TutorObservation>>;
+    /// Store one trace header per correlation key. Attempts are added by later
+    /// phases and never create a second trace.
+    async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()>;
+    async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>>;
+    async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>>;
 }
 
 /// Control-plane side of approvals. Implemented by the agent use case; the HTTP

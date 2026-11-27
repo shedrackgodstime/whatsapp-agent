@@ -7,6 +7,16 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- Phase 1 typed observation foundation, with no live behavior change:
+  `wa-domain` now owns opaque refs, trust labels, capability/control/discourse
+  types, typed observations and trace headers; `wa-whatsapp` maps the real
+  whatsrust inbound, presence, and outbound-status surfaces into those types
+  with a binder-only raw-identity store; `wa-state` adds migration 0005 and an
+  append-only `ObservationStore` implemented by SQLite and the in-memory fake;
+  `wa-contracts` enforces one shared store contract; and `wa-agent` exposes a
+  config-gated `ObservationCapture`. Redacted fixtures replay the recorded
+  msg 112/113 and 359/422 referent sequences plus reactions, edits, revokes,
+  receipts, media, presence, and bare pings. See ADR-0035.
 - ADR-0034 clarifies kill-switch dependency: `shadow` is side-effect-free and may
   run ahead, `active` requires all earlier phases `active`, and rollback cascades
   every later phase to `legacy`. It resolves a contradiction between contract

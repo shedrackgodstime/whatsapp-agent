@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod fakes;
 pub mod model;
+pub mod observation;
 pub mod policy;
 pub mod ports;
 pub mod presentation;

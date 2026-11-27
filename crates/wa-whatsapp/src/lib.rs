@@ -8,9 +8,13 @@ pub mod dry_run;
 
 #[cfg(feature = "live")]
 pub mod live;
+#[cfg(feature = "live")]
+pub mod observation;
 
 #[cfg(feature = "dry-run")]
 pub use dry_run::DryRunTransport;
 
 #[cfg(feature = "live")]
 pub use live::WhatsAppTransport;
+#[cfg(feature = "live")]
+pub use observation::{ObservationBinder, ObservationMapper};
