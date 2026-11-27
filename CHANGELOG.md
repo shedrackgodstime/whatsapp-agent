@@ -138,6 +138,10 @@ say so explicitly.
   quoted words, and exact values (ADR-0031).
 - RUNBOOK now shows how to add an operator style skill from SSH examples, and
   the trusted instructions no longer conflict with WhatsApp-native formatting.
+- Added a provisional `lesson-opening-style` skill from the operator's first
+  lesson-start sample: numbered sections, short definition, short why list, and
+  one JAMB trap. Promotions, channel links, forward/share demands, and reaction
+  pressure were deliberately excluded.
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

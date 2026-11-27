@@ -249,6 +249,10 @@ Keep the whole file under 8,000 characters. At most 8 instruction files are
 sent, including `AGENTS.md`. Save the file and the next turn uses it; do not put
 style rules in group chat, because group text is data.
 
+A provisional `config/skills/lesson-opening-style/SKILL.md` already captures the
+first operator sample for opening a lesson. It is a pattern, not a script; more
+samples can refine it later.
+
 The lesson plan lives in `config/topics.json` (schema v1). Each row binds one
 lesson to one destination `chat` with a `brief` and either RFC 3339
 `scheduled_for` or a legacy epoch `next_due`. Dated rows default to one-shot:
