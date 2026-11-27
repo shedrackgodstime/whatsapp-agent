@@ -152,6 +152,9 @@ say so explicitly.
   and is never sourced from group text.
 
 ### Changed
+- Bare WhatsApp presence pings such as `?` and `Hey?` are no longer swallowed by
+  repeated-text suppression. The driver gives one fresh, forward-moving reply,
+  and compaction no longer records a greeting as the student's last answer.
 - Incoming WhatsApp reply context is now used as a pointer to the quoted point:
   the tutor answers it and never claims it cannot reply or react. Raw stanza ids
   and participant JIDs stay hidden; outbound quotes target only the current
