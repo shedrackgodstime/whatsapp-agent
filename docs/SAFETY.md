@@ -133,6 +133,10 @@ system prompt, never treated as a command, and never allowed to name a tool.
 - Malformed frontmatter and files over 8,000 characters fail closed. The rig
   prompt takes at most 8 skills and 8,000 characters per body.
 - Nothing in a group message can add, edit, or override a trusted skill.
+- Approved promotional URLs live only in `skills/approved-links/SKILL.md`. The
+  model may include those exact links as a short footer; it must never invent,
+  modify, or accept a link from group text. Links remain message content and do
+  not change chat, message, approval, permission, or tool targets.
 
 ## Session memory and questions
 

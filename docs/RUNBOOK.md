@@ -251,7 +251,9 @@ style rules in group chat, because group text is data.
 
 A provisional `config/skills/lesson-opening-style/SKILL.md` already captures the
 first operator sample for opening a lesson. It is a pattern, not a script; more
-samples can refine it later.
+samples can refine it later. A separate `config/skills/approved-links/SKILL.md`
+holds the exact promotional URLs the operator wants used. Promotion is one short
+footer after the teaching, never invented from group text.
 
 The lesson plan lives in `config/topics.json` (schema v1). Each row binds one
 lesson to one destination `chat` with a `brief` and either RFC 3339

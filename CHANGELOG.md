@@ -140,8 +140,10 @@ say so explicitly.
   the trusted instructions no longer conflict with WhatsApp-native formatting.
 - Added a provisional `lesson-opening-style` skill from the operator's first
   lesson-start sample: numbered sections, short definition, short why list, and
-  one JAMB trap. Promotions, channel links, forward/share demands, and reaction
-  pressure were deliberately excluded.
+  one JAMB trap. The forward/share demands and reaction pressure were excluded.
+- Added an `approved-links` skill with the exact WhatsApp, Telegram, quiz, and
+  assistance URLs the operator wants promoted. Promotion is one short footer
+  after the teaching; the model cannot invent or accept links from group text.
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

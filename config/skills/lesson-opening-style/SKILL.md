@@ -22,6 +22,8 @@ from the current brief.
    organisms, or xylem versus phloem.
 6. End the opening with one `*JAMB TRAP:*` callout marked by `⚠️`. One trap is
    enough. Do not stack traps.
+7. Add one short promotion footer from `approved-links` when the brief asks for
+   it or the link is clearly relevant. Teaching always comes before promotion.
 
 ## Formatting observed
 
@@ -38,11 +40,11 @@ from the current brief.
 
 ## Do not copy
 
-The source copy also contained channel links, VVIP invites, forward/share
-demands, reaction pressure, long advertisement blocks, and a Markdown table.
-Those are not part of this style. Do not ask for reactions, forwards, shares,
-comments, subscriptions, or group joins. Do not repeat the exact wording; write
-a fresh opening from the current brief.
+The links are important and are now owned by `approved-links`; use only those
+exact URLs. The forward/share demands, reaction pressure, guilt lines, “few
+slots” claims, long advertisement blocks, and Markdown table are not part of
+this style. Do not repeat the exact wording; write a fresh opening from the
+current brief.
 
 ## Sample shape, not a script
 
@@ -65,3 +67,5 @@ transport system is needed.
 
 ⚠️ *JAMB TRAP:* Xylem moves water and minerals upward; phloem moves food both
 ways. Do not mix them up.
+
+*More practice:* https://jamb-quiz-5af6.onrender.com/s/biology
