@@ -1,15 +1,19 @@
-//! `TutorDriver` implementations.
+//! Typed model adapters.
 //!
-//! The port lives in `wa-domain`; this crate is the only place that knows how a
+//! The ports live in `wa-domain`; this crate is the only place that knows how a
 //! model call is actually performed. Adding Anthropic/Gemini/Ollama is a new
 //! module here plus a config route — nothing outside this crate changes.
 //!
-//! Offline echo/rule drivers answer deterministically. The rig-backed driver
-//! keeps every provider detail inside this crate and returns intent only: no
-//! chat, message, approval, or persistence field ever comes from model output.
+//! Every adapter implements only content-producing ports: `ContentComposer`,
+//! `ResearchRunner` and `LessonComposer`. Action kind, targets, approvals,
+//! fingerprints and bridge operations belong to authority code and never appear
+//! in a prompt or a typed result from this crate. Offline adapters are fully
+//! deterministic; the rig adapter keeps provider details behind a fakeable seam.
 
 pub mod echo;
 pub mod rule;
+
+mod sanitize;
 
 #[cfg(feature = "rig")]
 pub mod error;
@@ -24,6 +28,6 @@ pub use rule::RuleReasoner;
 #[cfg(feature = "rig")]
 pub use error::LlmError;
 #[cfg(feature = "rig")]
-pub use rig_adapter::{CompletionPort, MAX_REPLY_CHARS, RigReasoner, RigRouter};
+pub use rig_adapter::{CompletionPort, MAX_REPLY_CHARS, RigModelAdapter, RigRouter};
 #[cfg(feature = "rig")]
 pub use web::{DisabledTools, ToolExecutor, WebTools};

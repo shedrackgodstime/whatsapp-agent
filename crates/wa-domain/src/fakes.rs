@@ -8,22 +8,20 @@ use async_trait::async_trait;
 
 use crate::config::Settings;
 use crate::error::PortResult;
-use crate::model::ChatKind;
 use crate::model::{
-    ApprovalRequest, ApprovalStatus, AuditEvent, CapabilityContext, ChatId, ConversationTurn,
-    GroupInfo, Inbound, JobId, MessageId, Participant, ReactionRequest, Role, RuntimeEvent,
-    ScheduledSend, SendReceipt, SendRequest, SessionEvent, Skill, SkillId, Timestamp, Topic,
-    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+    AuditEvent, ChatId, ChatKind, MessageId, RuntimeEvent, Skill, SkillId, Timestamp, Topic,
+    TopicStatus,
 };
 use crate::observation::{
-    ActorClass, CapabilityView, ContentKind, EvidenceRef, LabeledText, MessageFlagsView,
+    ActorClass, Approval, ApprovalFingerprint, ApprovalRef, ApprovalStatus as TypedApprovalStatus,
+    CapabilityView, ContentKind, EvidenceRecord, EvidenceRef, LabeledText, MessageFlagsView,
     OpaqueActorRef, OpaqueChatRef, OpaqueMessageRef, OpaqueRef, SenderForm, SourceSurface,
-    TraceRecord, TraceRef, TrustLabel, TutorObservation,
+    TopicRef, TraceAttempt, TraceRecord, TraceRef, TrustLabel, TutorObservation, TypedSessionEvent,
+    topic_ref_for,
 };
 use crate::ports::{
-    Clock, ConfigProvider, EventPublisher, GroupMutator, GroupReader, IdGen, InboundStream,
-    LessonWriter, MessageSink, ObservationStore, ReactionSink, ScheduleSink, SecretReader,
-    SkillSource, StateRepository, TopicSource, TutorDriver,
+    Clock, ConfigProvider, EventPublisher, IdGen, LessonWriter, ObservationStore, ObservedEvent,
+    SecretReader, SkillSource, TopicSource, TypedStateRepository,
 };
 
 /// Wall-clock implementation used by the composition root.
@@ -76,159 +74,18 @@ impl ConfigProvider for FixedConfig {
     }
 }
 
-/// Driver that always replies with a deterministic echo. Useful for wiring tests.
-#[derive(Debug, Default)]
-pub struct EchoReasoner;
-
-#[async_trait]
-impl TutorDriver for EchoReasoner {
-    async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
-        Ok(TurnOutcome {
-            text: Some(format!("echo: {}", request.inbound.text)),
-            steps: 1,
-            ..TurnOutcome::default()
-        })
-    }
-}
-
-#[derive(Debug, Default)]
-struct SinkInner {
-    sent: Vec<SendRequest>,
-    scheduled: Vec<ScheduledSend>,
-    revoked: Vec<MessageId>,
-    removed: Vec<Participant>,
-    reacted: Vec<ReactionRequest>,
-    inbound: Vec<Inbound>,
-}
-
-/// Records all side effects for assertions. Implements every outbound port plus
-/// `InboundStream` so a whole use-case test needs no external service.
-#[derive(Debug, Default)]
-pub struct RecordingTransport {
-    inner: Mutex<SinkInner>,
-}
-
-impl RecordingTransport {
-    pub fn inject(&self, inbound: Inbound) {
-        self.inner.lock().expect("test mutex").inbound.push(inbound);
-    }
-
-    pub fn sent(&self) -> Vec<SendRequest> {
-        self.inner.lock().expect("test mutex").sent.clone()
-    }
-
-    pub fn scheduled(&self) -> Vec<ScheduledSend> {
-        self.inner.lock().expect("test mutex").scheduled.clone()
-    }
-
-    pub fn revoked(&self) -> Vec<MessageId> {
-        self.inner.lock().expect("test mutex").revoked.clone()
-    }
-
-    pub fn removed(&self) -> Vec<Participant> {
-        self.inner.lock().expect("test mutex").removed.clone()
-    }
-
-    pub fn reacted(&self) -> Vec<ReactionRequest> {
-        self.inner.lock().expect("test mutex").reacted.clone()
-    }
-}
-
-#[async_trait]
-impl InboundStream for RecordingTransport {
-    async fn next(&self) -> PortResult<Option<Inbound>> {
-        Ok(self.inner.lock().expect("test mutex").inbound.pop())
-    }
-}
-
-#[async_trait]
-impl MessageSink for RecordingTransport {
-    async fn send(&self, request: &SendRequest) -> PortResult<SendReceipt> {
-        let mut inner = self.inner.lock().expect("test mutex");
-        inner.sent.push(request.clone());
-        Ok(SendReceipt {
-            job: JobId::try_new(format!("job-{}", inner.sent.len()))
-                .expect("generated id is valid"),
-            accepted_at: Timestamp::from_secs(0),
-        })
-    }
-}
-
-#[async_trait]
-impl ReactionSink for RecordingTransport {
-    async fn react(&self, request: &ReactionRequest) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .reacted
-            .push(request.clone());
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl ScheduleSink for RecordingTransport {
-    async fn send_at(&self, request: &SendRequest, at: Timestamp) -> PortResult<ScheduledSend> {
-        let mut inner = self.inner.lock().expect("test mutex");
-        let scheduled = ScheduledSend {
-            job: JobId::try_new(format!("job-{}", inner.scheduled.len() + 1))
-                .expect("generated id is valid"),
-            request: request.clone(),
-            at,
-        };
-        inner.scheduled.push(scheduled.clone());
-        Ok(scheduled)
-    }
-}
-
-#[async_trait]
-impl GroupReader for RecordingTransport {
-    async fn info(&self, chat: &ChatId) -> PortResult<GroupInfo> {
-        Ok(GroupInfo {
-            chat: chat.clone(),
-            subject: String::new(),
-            participants: Vec::new(),
-        })
-    }
-}
-
-#[async_trait]
-impl GroupMutator for RecordingTransport {
-    async fn revoke(&self, _chat: &ChatId, message: &MessageId) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .revoked
-            .push(message.clone());
-        Ok(())
-    }
-
-    async fn remove(&self, _chat: &ChatId, sender: &Participant) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .removed
-            .push(sender.clone());
-        Ok(())
-    }
-
-    async fn set_role(&self, _chat: &ChatId, _sender: &Participant, _role: Role) -> PortResult<()> {
-        Ok(())
-    }
-}
-
 #[derive(Debug, Default)]
 struct StateInner {
     seen: HashSet<String>,
     topics: HashMap<String, Vec<Topic>>,
-    turns: HashMap<String, Vec<ConversationTurn>>,
-    sessions: HashMap<String, TutorSession>,
-    session_events: HashMap<String, Vec<SessionEvent>>,
     audit: Vec<AuditEvent>,
-    approvals: HashMap<String, ApprovalRequest>,
     observations: HashMap<(String, u64, String), String>,
     traces: HashMap<String, TraceRecord>,
     trace_sequences: HashMap<u64, String>,
+    typed_events: HashMap<String, Vec<TypedSessionEvent>>,
+    typed_evidence: HashMap<String, HashMap<String, EvidenceRecord>>,
+    typed_fresh_lines: HashMap<String, Timestamp>,
+    typed_approvals: HashMap<String, Approval>,
 }
 
 #[derive(Debug, Default)]
@@ -242,115 +99,246 @@ impl InMemoryState {
     }
 }
 
+fn typed_observation_key(observation: &TutorObservation) -> PortResult<(String, u64, String)> {
+    let surface = serde_json::to_string(&observation.source_surface)
+        .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
+    Ok((
+        observation.trace_ref.as_str().to_owned(),
+        observation.sequence,
+        surface,
+    ))
+}
+
 #[async_trait]
-impl StateRepository for InMemoryState {
+impl ObservationStore for InMemoryState {
+    async fn append_observation(&self, observation: &TutorObservation) -> PortResult<()> {
+        let key = typed_observation_key(observation)?;
+        let payload = serde_json::to_string(observation)
+            .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
+        let mut inner = self.inner.lock().expect("test mutex");
+        if let Some(existing) = inner.observations.get(&key) {
+            return if existing == &payload {
+                Ok(())
+            } else {
+                Err(crate::error::PortError::Invalid(
+                    "conflicting observation append".to_owned(),
+                ))
+            };
+        }
+        inner.observations.insert(key, payload);
+        Ok(())
+    }
+
+    async fn observation(
+        &self,
+        trace_ref: &TraceRef,
+        sequence: u64,
+    ) -> PortResult<Option<TutorObservation>> {
+        let inner = self.inner.lock().expect("test mutex");
+        let surfaces: Vec<String> = inner
+            .observations
+            .keys()
+            .filter(|(stored_ref, stored_sequence, _)| {
+                stored_ref == trace_ref.as_str() && *stored_sequence == sequence
+            })
+            .map(|(_, _, surface)| surface.clone())
+            .collect();
+        let Some(surface) = surfaces.first() else {
+            return Ok(None);
+        };
+        let payload = inner
+            .observations
+            .get(&(trace_ref.as_str().to_owned(), sequence, surface.clone()))
+            .expect("discovered observation key");
+        serde_json::from_str(payload)
+            .map(Some)
+            .map_err(|err| crate::error::PortError::Backend(err.to_string()))
+    }
+
+    async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        if let Some(existing) = inner.traces.get(trace.trace_ref.as_str()) {
+            return if existing == trace {
+                Ok(())
+            } else {
+                Err(crate::error::PortError::Invalid(
+                    "conflicting trace append".to_owned(),
+                ))
+            };
+        }
+        if let Some(existing_ref) = inner.trace_sequences.get(&trace.sequence_for_lookup())
+            && existing_ref != trace.trace_ref.as_str()
+        {
+            return Err(crate::error::PortError::Invalid(
+                "two traces for one sequence".to_owned(),
+            ));
+        }
+        inner.trace_sequences.insert(
+            trace.sequence_for_lookup(),
+            trace.trace_ref.as_str().to_owned(),
+        );
+        inner
+            .traces
+            .insert(trace.trace_ref.as_str().to_owned(), trace.clone());
+        Ok(())
+    }
+
+    async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .traces
+            .get(trace_ref.as_str())
+            .cloned())
+    }
+
+    async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>> {
+        let inner = self.inner.lock().expect("test mutex");
+        let Some(trace_ref) = inner.trace_sequences.get(&sequence) else {
+            return Ok(None);
+        };
+        Ok(inner.traces.get(trace_ref).cloned())
+    }
+
+    async fn append_attempt(&self, trace_ref: &TraceRef, attempt: &TraceAttempt) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let trace = inner
+            .traces
+            .get_mut(trace_ref.as_str())
+            .ok_or_else(|| crate::error::PortError::NotFound("trace for attempt".to_owned()))?;
+        if trace
+            .attempts
+            .iter()
+            .any(|item| item.attempt == attempt.attempt)
+        {
+            return if trace.attempts.iter().any(|item| item == attempt) {
+                Ok(())
+            } else {
+                Err(crate::error::PortError::Invalid(
+                    "conflicting trace attempt".to_owned(),
+                ))
+            };
+        }
+        trace.attempts.push(attempt.clone());
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TypedStateRepository for InMemoryState {
     async fn ping(&self) -> PortResult<()> {
         Ok(())
     }
 
-    async fn is_duplicate(&self, id: &MessageId) -> PortResult<bool> {
+    async fn is_duplicate(&self, message: &MessageId) -> PortResult<bool> {
         Ok(self
             .inner
             .lock()
             .expect("test mutex")
             .seen
-            .contains(id.as_str()))
+            .contains(message.as_str()))
     }
 
-    async fn mark_seen(&self, inbound: &Inbound) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .seen
-            .insert(inbound.id.as_str().to_owned());
+    async fn mark_seen(&self, event: &ObservedEvent) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        inner.seen.insert(event.raw.message.as_str().to_owned());
         Ok(())
     }
 
-    async fn append_turn(&self, chat: &ChatId, turn: &ConversationTurn) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .turns
-            .entry(chat.as_str().to_owned())
-            .or_default()
-            .push(turn.clone());
-        Ok(())
-    }
-
-    async fn recent_turns(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<ConversationTurn>> {
-        Ok(self
-            .inner
-            .lock()
-            .expect("test mutex")
-            .turns
-            .get(chat.as_str())
-            .map(|turns| turns.iter().rev().take(limit).rev().cloned().collect())
-            .unwrap_or_default())
-    }
-
-    async fn load_session(&self, chat: &ChatId) -> PortResult<Option<TutorSession>> {
-        Ok(self
-            .inner
-            .lock()
-            .expect("test mutex")
-            .sessions
-            .get(chat.as_str())
-            .cloned())
-    }
-
-    async fn save_session(&self, session: &TutorSession) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("test mutex")
-            .sessions
-            .insert(session.chat.as_str().to_owned(), session.clone());
-        Ok(())
-    }
-
-    async fn append_session_events(
+    async fn append_typed_events(
         &self,
         chat: &ChatId,
-        events: &[SessionEvent],
+        events: &[TypedSessionEvent],
     ) -> PortResult<()> {
         let mut inner = self.inner.lock().expect("test mutex");
-        let stored = inner
-            .session_events
+        inner
+            .typed_events
             .entry(chat.as_str().to_owned())
-            .or_default();
-        for event in events {
-            let seq = stored.len() as u64 + 1;
-            stored.push(SessionEvent {
-                id: format!("session-event-{seq}"),
-                chat: chat.clone(),
-                seq,
-                at: event.at,
-                kind: event.kind,
-                text: event.text.clone(),
-            });
-        }
+            .or_default()
+            .extend(events.iter().cloned());
         Ok(())
     }
 
-    async fn session_events(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<SessionEvent>> {
+    async fn typed_events(
+        &self,
+        chat: &ChatId,
+        limit: usize,
+    ) -> PortResult<Vec<TypedSessionEvent>> {
         Ok(self
             .inner
             .lock()
             .expect("test mutex")
-            .session_events
+            .typed_events
             .get(chat.as_str())
             .map(|events| events.iter().rev().take(limit).rev().cloned().collect())
             .unwrap_or_default())
     }
 
-    async fn trim_session_events(&self, chat: &ChatId, keep: usize) -> PortResult<()> {
+    async fn append_evidence(&self, chat: &ChatId, records: &[EvidenceRecord]) -> PortResult<()> {
         let mut inner = self.inner.lock().expect("test mutex");
-        if let Some(events) = inner.session_events.get_mut(chat.as_str())
-            && events.len() > keep
-        {
-            let drop = events.len() - keep;
-            events.drain(0..drop);
+        let stored = inner
+            .typed_evidence
+            .entry(chat.as_str().to_owned())
+            .or_default();
+        for record in records {
+            let reference = record.evidence_ref.as_str().to_owned();
+            if let Some(existing) = stored.get(&reference)
+                && existing != record
+            {
+                return Err(crate::error::PortError::Invalid(
+                    "conflicting evidence append".to_owned(),
+                ));
+            }
+            stored.insert(reference, record.clone());
         }
         Ok(())
+    }
+
+    async fn evidence(
+        &self,
+        chat: &ChatId,
+        refs: &[EvidenceRef],
+    ) -> PortResult<Vec<EvidenceRecord>> {
+        let inner = self.inner.lock().expect("test mutex");
+        let Some(stored) = inner.typed_evidence.get(chat.as_str()) else {
+            return Ok(Vec::new());
+        };
+        Ok(refs
+            .iter()
+            .filter_map(|reference| stored.get(reference.as_str()).cloned())
+            .collect())
+    }
+
+    async fn last_fresh_line(&self, chat: &ChatId) -> PortResult<Option<Timestamp>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .typed_fresh_lines
+            .get(chat.as_str())
+            .copied())
+    }
+
+    async fn record_fresh_line(&self, chat: &ChatId, at: Timestamp) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .typed_fresh_lines
+            .insert(chat.as_str().to_owned(), at);
+        Ok(())
+    }
+
+    async fn topic_by_ref(&self, topic_ref: &TopicRef) -> PortResult<Option<Topic>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .topics
+            .values()
+            .flatten()
+            .find(|topic| topic_ref_for(&topic.id) == *topic_ref)
+            .cloned())
     }
 
     async fn load_topics(&self, chat: &ChatId) -> PortResult<Vec<Topic>> {
@@ -456,171 +444,79 @@ impl StateRepository for InMemoryState {
             .collect())
     }
 
-    async fn save_approval(&self, approval: &ApprovalRequest) -> PortResult<()> {
+    async fn save_approval(&self, approval: &Approval) -> PortResult<()> {
         self.inner
             .lock()
             .expect("test mutex")
-            .approvals
-            .insert(approval.id.clone(), approval.clone());
+            .typed_approvals
+            .insert(approval.approval_ref.as_str().to_owned(), approval.clone());
         Ok(())
     }
 
-    async fn load_approval(&self, id: &str) -> PortResult<Option<ApprovalRequest>> {
+    async fn approval(&self, approval_ref: &ApprovalRef) -> PortResult<Option<Approval>> {
         Ok(self
             .inner
             .lock()
             .expect("test mutex")
-            .approvals
-            .get(id)
+            .typed_approvals
+            .get(approval_ref.as_str())
             .cloned())
     }
 
-    async fn list_approvals(&self) -> PortResult<Vec<ApprovalRequest>> {
+    async fn list_approvals(&self) -> PortResult<Vec<Approval>> {
         let mut approvals: Vec<_> = self
             .inner
             .lock()
             .expect("test mutex")
-            .approvals
+            .typed_approvals
             .values()
             .cloned()
             .collect();
-        approvals.sort_by(|left, right| left.id.cmp(&right.id));
+        approvals.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.approval_ref.as_str().cmp(right.approval_ref.as_str()))
+        });
         Ok(approvals)
     }
 
     async fn consume_approval(
         &self,
-        id: &str,
-        fingerprint: &str,
-    ) -> PortResult<Option<ApprovalRequest>> {
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<Option<Approval>> {
         let mut inner = self.inner.lock().expect("test mutex");
-        let Some(approval) = inner.approvals.get_mut(id) else {
+        let Some(approval) = inner.typed_approvals.get_mut(approval_ref.as_str()) else {
             return Ok(None);
         };
-        if approval.status != ApprovalStatus::Pending || approval.fingerprint != fingerprint {
+        if approval.status != TypedApprovalStatus::Pending
+            || !approval.integrity_ok()
+            || approval.fingerprint != *fingerprint
+        {
             return Ok(None);
         }
-        approval.status = ApprovalStatus::Approved;
+        approval.status = TypedApprovalStatus::Granted;
+        approval.consumed_at = Some(Timestamp::from_secs(approval.created_at.as_secs()));
         Ok(Some(approval.clone()))
     }
 
     async fn deny_approval(
         &self,
-        id: &str,
-        fingerprint: &str,
-    ) -> PortResult<Option<ApprovalRequest>> {
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<Option<Approval>> {
         let mut inner = self.inner.lock().expect("test mutex");
-        let Some(approval) = inner.approvals.get_mut(id) else {
+        let Some(approval) = inner.typed_approvals.get_mut(approval_ref.as_str()) else {
             return Ok(None);
         };
-        if approval.status != ApprovalStatus::Pending || approval.fingerprint != fingerprint {
-            return Ok(None);
-        }
-        approval.status = ApprovalStatus::Denied;
-        Ok(Some(approval.clone()))
-    }
-}
-
-fn typed_observation_key(observation: &TutorObservation) -> PortResult<(String, u64, String)> {
-    let surface = serde_json::to_string(&observation.source_surface)
-        .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
-    Ok((
-        observation.trace_ref.as_str().to_owned(),
-        observation.sequence,
-        surface,
-    ))
-}
-
-#[async_trait]
-impl ObservationStore for InMemoryState {
-    async fn append_observation(&self, observation: &TutorObservation) -> PortResult<()> {
-        let key = typed_observation_key(observation)?;
-        let payload = serde_json::to_string(observation)
-            .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
-        let mut inner = self.inner.lock().expect("test mutex");
-        if let Some(existing) = inner.observations.get(&key) {
-            return if existing == &payload {
-                Ok(())
-            } else {
-                Err(crate::error::PortError::Invalid(
-                    "conflicting observation append".to_owned(),
-                ))
-            };
-        }
-        inner.observations.insert(key, payload);
-        Ok(())
-    }
-
-    async fn observation(
-        &self,
-        trace_ref: &TraceRef,
-        sequence: u64,
-    ) -> PortResult<Option<TutorObservation>> {
-        let inner = self.inner.lock().expect("test mutex");
-        let surfaces: Vec<String> = inner
-            .observations
-            .keys()
-            .filter(|(stored_ref, stored_sequence, _)| {
-                stored_ref == trace_ref.as_str() && *stored_sequence == sequence
-            })
-            .map(|(_, _, surface)| surface.clone())
-            .collect();
-        let Some(surface) = surfaces.first() else {
-            return Ok(None);
-        };
-        let payload = inner
-            .observations
-            .get(&(trace_ref.as_str().to_owned(), sequence, surface.clone()))
-            .expect("discovered observation key");
-        serde_json::from_str(payload)
-            .map(Some)
-            .map_err(|err| crate::error::PortError::Backend(err.to_string()))
-    }
-
-    async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()> {
-        let mut inner = self.inner.lock().expect("test mutex");
-        if let Some(existing) = inner.traces.get(trace.trace_ref.as_str()) {
-            return if existing == trace {
-                Ok(())
-            } else {
-                Err(crate::error::PortError::Invalid(
-                    "conflicting trace append".to_owned(),
-                ))
-            };
-        }
-        if let Some(existing_ref) = inner.trace_sequences.get(&trace.sequence_for_lookup())
-            && existing_ref != trace.trace_ref.as_str()
+        if approval.status != TypedApprovalStatus::Pending
+            || !approval.integrity_ok()
+            || approval.fingerprint != *fingerprint
         {
-            return Err(crate::error::PortError::Invalid(
-                "two traces for one sequence".to_owned(),
-            ));
-        }
-        inner.trace_sequences.insert(
-            trace.sequence_for_lookup(),
-            trace.trace_ref.as_str().to_owned(),
-        );
-        inner
-            .traces
-            .insert(trace.trace_ref.as_str().to_owned(), trace.clone());
-        Ok(())
-    }
-
-    async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>> {
-        Ok(self
-            .inner
-            .lock()
-            .expect("test mutex")
-            .traces
-            .get(trace_ref.as_str())
-            .cloned())
-    }
-
-    async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>> {
-        let inner = self.inner.lock().expect("test mutex");
-        let Some(trace_ref) = inner.trace_sequences.get(&sequence) else {
             return Ok(None);
-        };
-        Ok(inner.traces.get(trace_ref).cloned())
+        }
+        approval.status = TypedApprovalStatus::Denied;
+        Ok(Some(approval.clone()))
     }
 }
 
@@ -751,36 +647,10 @@ pub fn sample_observation(source: SourceSurface, sequence: u64) -> TutorObservat
             approval_required: Vec::new(),
             proof_refs: Vec::new(),
             source_ref: EvidenceRef::new(1, 4),
-            version: "4:test".to_owned(),
+            version: "5:test".to_owned(),
         },
         discourse: None,
         evidence_refs: Vec::new(),
         trace_ref: TraceRef::new(1, sequence),
-    }
-}
-
-pub fn sample_request() -> TutorRequest {
-    let inbound = Inbound {
-        id: MessageId::try_new("msg-1").expect("valid"),
-        chat: ChatId::try_new("120363414161396572@g.us").expect("valid"),
-        chat_kind: crate::model::ChatKind::Group,
-        sender: crate::model::SenderId::try_new("sender-1").expect("valid"),
-        text: "Good morning class".to_owned(),
-        flags: crate::model::MessageFlags::default(),
-        received_at: Timestamp::from_secs(1_700_000_000),
-        reply_to: None,
-    };
-    TutorRequest {
-        environment: CapabilityContext::new(&inbound, &[]),
-        inbound,
-        task: crate::model::TaskKind::Reply,
-        topic: None,
-        events: Vec::new(),
-        summary: crate::model::SessionSummary::default(),
-        open_question: None,
-        skills: Vec::new(),
-        research_digest: None,
-        now: Timestamp::from_secs(1_700_000_000),
-        settings: Settings::default(),
     }
 }

@@ -17,7 +17,7 @@ use wa_domain::error::PortError;
 use wa_domain::model::{AuditEvent, RuntimeEvent, SkillId, Timestamp, Topic, TopicStatus};
 use wa_domain::policy::is_chat_allowed;
 use wa_domain::ports::{
-    Clock, ConfigProvider, EventPublisher, IdGen, LessonWriter, StateRepository, TopicSource,
+    Clock, ConfigProvider, EventPublisher, IdGen, LessonWriter, TopicSource, TypedStateRepository,
 };
 
 const RECONCILE_LIMIT: usize = 200;
@@ -67,7 +67,7 @@ impl TopicScheduler {
     /// One deterministic tick. Returns the number of lessons delivered.
     pub async fn tick_once(
         &self,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         lessons: &dyn LessonWriter,
         config: &dyn ConfigProvider,
         clock: &dyn Clock,
@@ -106,7 +106,7 @@ impl TopicScheduler {
     /// control-plane write rather than an accidental file edit.
     async fn reconcile(
         &self,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         source: &dyn TopicSource,
     ) -> PortResult<()> {
         let planned = validate_topics(&source.load()?)?;
@@ -146,7 +146,7 @@ impl TopicScheduler {
         topic: &Topic,
         now: Timestamp,
         settings: &Settings,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         lessons: &dyn LessonWriter,
         ids: &dyn IdGen,
     ) -> PortResult<bool> {
@@ -235,7 +235,7 @@ impl TopicScheduler {
     /// stays Pending so the dated schedule is preserved.
     async fn defer(
         &self,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         topic: &Topic,
         now: Timestamp,
         ids: &dyn IdGen,
@@ -251,7 +251,7 @@ impl TopicScheduler {
 
     async fn audit(
         &self,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         ids: &dyn IdGen,
         now: Timestamp,
         topic: &Topic,
@@ -281,7 +281,7 @@ impl TopicScheduler {
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
-        state: &dyn StateRepository,
+        state: &dyn TypedStateRepository,
         lessons: &dyn LessonWriter,
         config: &dyn ConfigProvider,
         clock: &dyn Clock,
@@ -331,7 +331,7 @@ mod tests {
         SequentialIdGen,
     };
     use wa_domain::model::{Cadence, ChatId, SkillId};
-    use wa_domain::ports::StateRepository;
+    use wa_domain::ports::TypedStateRepository;
 
     const NOW: i64 = 1_700_000_000;
 

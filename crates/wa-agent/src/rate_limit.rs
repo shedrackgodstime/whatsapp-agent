@@ -1,8 +1,8 @@
 //! In-process sliding-window counters for untrusted inbound traffic.
 //!
-//! Deduplication stays durable in `StateRepository`; these counters only stop a
-//! single burst from reaching the reasoner. A multi-instance deployment must
-//! front the service with a shared limiter.
+//! Deduplication stays durable in `TypedStateRepository`; these counters only
+//! stop a single burst from reaching the reasoner. A multi-instance deployment
+//! must front the service with a shared limiter.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;

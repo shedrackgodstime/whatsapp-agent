@@ -1,8 +1,8 @@
-# whatsapp-agent configuration — edited over SSH or through the web control plane.
+# whatsapp-agent configuration — edited locally or over SSH, never from chat.
 # Unknown keys are rejected at startup. schema_version must match the binary.
 # API keys are never written here: only the env var names are stored below.
 
-schema_version = 4
+schema_version = 5
 default_model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
 
 # Empty list means "allow all". In production, list exact group/PN JIDs.
@@ -11,6 +11,13 @@ allowed_chats = ["120363414161396572@g.us"]
 # Only these senders may use deterministic chat control commands such as
 # `/audit`. Phone numbers match their WhatsApp JID sender form. Empty disables it.
 control_senders = ["2348106356842"]
+
+# Schema v5 clean cutover (ADR-0036): one typed path and one trusted kill switch.
+# tutor_enabled only gates outbound side effects; it has no fallback path.
+# Only local or SSH config edits may change these.
+tutor_enabled = true
+presence_fresh_line_window_secs = 900
+presence_ping_confidence_threshold = 80
 
 # Providers are OpenAI-compatible chat endpoints today. The id before the colon
 # in a model string selects one of these; a bare model uses `openai` if present.
@@ -35,26 +42,14 @@ kind = "OpenAiCompatible"
 api_key_env = "NVIDIA_API_KEY"
 base_url = "https://integrate.api.nvidia.com/v1"
 
-# Nemotron drives the reasoning-heavy tasks; the small Groq model keeps
-# classification cheap and fast and falls back to Nemotron.
+# One ordered model candidate list (ADR-0041). The first route is primary;
+# its fallbacks are tried in order. Chat text never selects a route.
 [[routes]]
-task = "Reply"
 model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
 fallback = ["groq:openai/gpt-oss-120b", "openai:gpt-4o-mini"]
 
-[[routes]]
-task = "Tutor"
-model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
-fallback = ["groq:openai/gpt-oss-120b", "openai:gpt-4o"]
-
-[[routes]]
-task = "Classify"
-model = "groq:llama-3.1-8b-instant"
-fallback = ["nvidia:nvidia/nemotron-3.5-bolt-e4b", "openai:gpt-4o-mini"]
-
 [limits]
 max_messages_per_minute = 20
-max_tool_calls_per_turn = 4
 require_approval = ["revoke_message", "remove_participants", "change_membership"]
 
 [admin]
@@ -75,14 +70,3 @@ max_reconnect_delay_secs = 60
 drain_timeout_secs = 10
 skip_history_sync = true
 auto_mark_read = false
-
-# Typed redesign gates (ADR-0033/0034). All legacy keeps the current live path.
-# Only local config edits or the authenticated admin API may change these.
-[redesign]
-observation = "legacy"
-memory = "legacy"
-actions = "legacy"
-driver = "legacy"
-trace = "legacy"
-presence_fresh_line_window_secs = 900
-presence_ping_confidence_threshold = 80

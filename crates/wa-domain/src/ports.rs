@@ -9,38 +9,92 @@ use async_trait::async_trait;
 use crate::config::Settings;
 use crate::error::PortResult;
 use crate::model::{
-    ApprovalRequest, AuditEvent, ChatId, ConversationTurn, GroupInfo, Inbound, LessonContext,
-    LessonResearchBundle, MessageId, Participant, ReactionRequest, ResearchCommand, Role,
-    RuntimeEvent, ScheduledSend, SendReceipt, SendRequest, SessionEvent, SessionSummary, Skill,
-    SkillId, Timestamp, Topic, TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+    AuditEvent, ChatId, GroupInfo, MessageId, Participant, Role, RuntimeEvent, SenderId, Skill,
+    SkillId, Timestamp, Topic, TopicStatus,
 };
-use crate::observation::{TraceRecord, TraceRef, TutorObservation};
+use crate::observation::{
+    AnswerContentKind, Approval, ApprovalFingerprint, ApprovalRef, BoundAction, EvidenceRecord,
+    JobRef, LabeledEvidence, LabeledText, ModelText, OpaqueRef, QueueStatus, TopicRef,
+    TraceAttempt, TraceRecord, TraceRef, TutorObservation, TypedSessionEvent, WorkingSet,
+};
 
-/// Inbound events from a chat transport.
-#[async_trait]
-pub trait InboundStream: Send + Sync {
-    async fn next(&self) -> PortResult<Option<Inbound>>;
+/// Bounded composer input. The composer writes candidate content only; action
+/// kind, target, approval and persistence stay with the authority use case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompositionRequest {
+    pub kind: AnswerContentKind,
+    pub working_set: WorkingSet,
+    pub evidence: Vec<LabeledEvidence>,
+    pub skills: Vec<LabeledText>,
+    pub settings: Settings,
 }
 
-/// Outbound text delivery.
 #[async_trait]
-pub trait MessageSink: Send + Sync {
-    async fn send(&self, request: &SendRequest) -> PortResult<SendReceipt>;
+pub trait ContentComposer: Send + Sync {
+    async fn compose(&self, request: &CompositionRequest) -> PortResult<ModelText>;
 }
 
-/// Low-risk emoji reactions. Destructive bridge actions stay behind
-/// `GroupMutator` and the approval gates; this port only reacts to a message
-/// already bound by the use case.
-#[async_trait]
-pub trait ReactionSink: Send + Sync {
-    async fn react(&self, request: &ReactionRequest) -> PortResult<()>;
+/// Trusted raw context paired with one typed observation. It is visible only to
+/// the use case and transport binding; the model never receives this struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawContext {
+    pub chat: ChatId,
+    pub message: MessageId,
+    pub sender: SenderId,
 }
 
-/// Durable/scheduled delivery. The WhatsApp bridge can implement this directly;
-/// a cron adapter can wrap it later without changing the agent.
+/// One observed event and the trusted raw identity needed for binding and state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservedEvent {
+    pub observation: TutorObservation,
+    /// Typed, labeled excerpts bound by the transport for this one observation.
+    /// They carry the exact refs in `observation.evidence_refs` and in any
+    /// control variant; no raw text or identity crosses this boundary (ADR-0039).
+    pub evidence: Vec<EvidenceRecord>,
+    pub raw: RawContext,
+}
+
+/// The result of executing one bound action. Raw WhatsApp ids are converted to
+/// opaque refs at the transport boundary before this value crosses back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    pub job_ref: Option<JobRef>,
+    pub wa_message_id_ref: Option<OpaqueRef>,
+    pub status: QueueStatus,
+}
+
+/// Typed perception stream. Every whatsrust surface becomes a `TutorObservation`,
+/// while raw identity stays in `RawContext` for binder-only use.
 #[async_trait]
-pub trait ScheduleSink: Send + Sync {
-    async fn send_at(&self, request: &SendRequest, at: Timestamp) -> PortResult<ScheduledSend>;
+pub trait ObservationStream: Send + Sync {
+    async fn next(&self) -> PortResult<ObservedEvent>;
+}
+
+/// The only outbound side-effect port. Implementations resolve opaque refs
+/// through binder-only maps and call whatsrust; they never accept model-supplied
+/// chat, message, actor or approval values.
+#[async_trait]
+pub trait ActionSink: Send + Sync {
+    async fn execute(&self, action: &BoundAction) -> PortResult<Delivery>;
+}
+
+/// Research steps for a terminal `ResearchBound` action. Results are typed
+/// evidence records with provenance, never prose to reparse.
+#[async_trait]
+pub trait ResearchRunner: Send + Sync {
+    async fn run(&self, action: &BoundAction) -> PortResult<Vec<EvidenceRecord>>;
+}
+
+/// Compose a scheduled lesson from trusted local context. It cannot choose a
+/// chat, a time or a recipient.
+#[async_trait]
+pub trait LessonComposer: Send + Sync {
+    async fn compose(
+        &self,
+        topic: &Topic,
+        evidence: &[EvidenceRecord],
+        settings: &Settings,
+    ) -> PortResult<ModelText>;
 }
 
 /// Read side of group administration.
@@ -58,69 +112,6 @@ pub trait GroupMutator: Send + Sync {
     async fn set_role(&self, chat: &ChatId, sender: &Participant, role: Role) -> PortResult<()>;
 }
 
-/// The model boundary. A driver owns one bounded turn: it reads the durable
-/// session context, calls typed tools, and returns intent only. It knows nothing
-/// about rig, HTTP, chat destinations, approval ids, or message ids.
-#[async_trait]
-pub trait TutorDriver: Send + Sync {
-    /// Drive one student turn. A driver may answer, stay quiet, ask one question
-    /// through its tool, or request a non-message action. It cannot send.
-    async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome>;
-
-    /// Run one content-only research tool directly. This lets an operator use
-    /// the exact same safe research tools the model uses, without exposing the
-    /// network adapter to the use case. Drivers without research support fail
-    /// closed; the use case sends a bounded unavailability reply.
-    async fn run_research(&self, _command: ResearchCommand) -> PortResult<String> {
-        Err(crate::error::PortError::Unavailable(
-            "research is not supported by this driver".to_owned(),
-        ))
-    }
-
-    /// Prepare bounded evidence for a due topic before its opening is written.
-    /// The default is an empty bundle so offline drivers still open lessons.
-    /// Drivers with research support use their own tool executor; group text is
-    /// never a source for this call.
-    async fn prepare_lesson_research(
-        &self,
-        context: &LessonContext,
-    ) -> PortResult<LessonResearchBundle> {
-        Ok(LessonResearchBundle::empty(
-            context.topic.id.clone(),
-            context.now,
-        ))
-    }
-
-    /// Compose the opening message for a due topic. Adapters that cannot reason
-    /// (offline echo/rule) fall back to the operator's brief verbatim; the
-    /// model-backed adapter writes a tutorial and may research with tools.
-    async fn compose_lesson(&self, context: &LessonContext) -> PortResult<String> {
-        Ok(context.topic.body.clone())
-    }
-
-    /// Fold older session events into a short summary. The default adapter is
-    /// deterministic; the model adapter may use one bounded compaction call.
-    async fn compact(
-        &self,
-        previous: &SessionSummary,
-        events: &[SessionEvent],
-    ) -> PortResult<SessionSummary> {
-        let mut lines = Vec::new();
-        if !previous.is_empty() {
-            lines.push(previous.as_str().to_owned());
-        }
-        for event in events {
-            if !event.text.trim().is_empty() {
-                lines.push(format!("{:?}: {}", event.kind, event.text));
-            }
-        }
-        let joined = lines.join("\n");
-        Ok(SessionSummary::new(
-            joined.chars().take(2_000).collect::<String>(),
-        ))
-    }
-}
-
 /// Turns a due topic into the opening message and delivers it.
 ///
 /// The scheduler owns *when*; this port owns *what is said*. Keeping them apart
@@ -134,72 +125,69 @@ pub trait LessonWriter: Send + Sync {
     async fn open_topic(&self, topic: &Topic) -> PortResult<bool>;
 }
 
-/// Durable application state. Adapters own their schema and migrations.
+/// Append-only typed session facts, evidence, approvals and local lifecycle
+/// facts. Raw chat/message ids are trusted keys only; none are model-visible.
 #[async_trait]
-pub trait StateRepository: Send + Sync {
-    /// Cheap liveness check used by readiness probes. Must touch the backing
-    /// store so a broken DB is visible to the control plane.
+pub trait TypedStateRepository: Send + Sync {
     async fn ping(&self) -> PortResult<()>;
-    async fn is_duplicate(&self, id: &MessageId) -> PortResult<bool>;
-    async fn mark_seen(&self, inbound: &Inbound) -> PortResult<()>;
-    /// Append one bounded conversation turn. Speaker labels come from the use
-    /// case, never from group text.
-    async fn append_turn(&self, chat: &ChatId, turn: &ConversationTurn) -> PortResult<()>;
-    /// Most recent `limit` turns in chronological order (oldest first).
-    /// Adapters must never return more than `limit`.
-    async fn recent_turns(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<ConversationTurn>>;
-    /// Durable driver session for one group. There is no phase or classifier.
-    async fn load_session(&self, chat: &ChatId) -> PortResult<Option<TutorSession>>;
-    async fn save_session(&self, session: &TutorSession) -> PortResult<()>;
-    /// Atomically append events with per-chat monotonic sequence numbers.
-    async fn append_session_events(&self, chat: &ChatId, events: &[SessionEvent])
-    -> PortResult<()>;
-    /// Bounded, oldest-first event read for the driver.
-    async fn session_events(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<SessionEvent>>;
-    /// Drop all but the newest `keep` events after compaction.
-    async fn trim_session_events(&self, chat: &ChatId, keep: usize) -> PortResult<()>;
+
+    async fn is_duplicate(&self, message: &MessageId) -> PortResult<bool>;
+    async fn mark_seen(&self, event: &ObservedEvent) -> PortResult<()>;
+
+    async fn append_typed_events(
+        &self,
+        chat: &ChatId,
+        events: &[TypedSessionEvent],
+    ) -> PortResult<()>;
+    async fn typed_events(&self, chat: &ChatId, limit: usize)
+    -> PortResult<Vec<TypedSessionEvent>>;
+
+    async fn append_evidence(&self, chat: &ChatId, records: &[EvidenceRecord]) -> PortResult<()>;
+    async fn evidence(
+        &self,
+        chat: &ChatId,
+        refs: &[crate::observation::EvidenceRef],
+    ) -> PortResult<Vec<EvidenceRecord>>;
+
+    async fn last_fresh_line(&self, chat: &ChatId) -> PortResult<Option<Timestamp>>;
+    async fn record_fresh_line(&self, chat: &ChatId, at: Timestamp) -> PortResult<()>;
+
+    async fn topic_by_ref(&self, topic_ref: &TopicRef) -> PortResult<Option<Topic>>;
     async fn load_topics(&self, chat: &ChatId) -> PortResult<Vec<Topic>>;
-    /// Bounded cross-chat listing so an operator can see every lesson in one
-    /// call. Callers must always supply a limit.
     async fn list_topics(&self, limit: usize) -> PortResult<Vec<Topic>>;
     async fn save_topic(&self, topic: &Topic) -> PortResult<()>;
-    /// Pending topics whose cursor is due, oldest first and never more than
-    /// `limit`. The subject matter stays in the stored topic body.
     async fn list_due_topics(&self, now: Timestamp, limit: usize) -> PortResult<Vec<Topic>>;
-    /// Atomically moves a topic's cursor. Used after a send succeeds so a topic
-    /// does not repeat on the next tick.
     async fn advance_topic(
         &self,
         id: &SkillId,
         next_due: Timestamp,
         status: TopicStatus,
     ) -> PortResult<()>;
+
     async fn append_audit(&self, event: &AuditEvent) -> PortResult<()>;
-    /// Newest-first audit read. `limit` is a caller-side safety bound; adapters
-    /// must never return more events than requested.
     async fn list_audit(&self, limit: usize) -> PortResult<Vec<AuditEvent>>;
-    async fn save_approval(&self, approval: &ApprovalRequest) -> PortResult<()>;
-    async fn load_approval(&self, id: &str) -> PortResult<Option<ApprovalRequest>>;
-    async fn list_approvals(&self) -> PortResult<Vec<ApprovalRequest>>;
-    /// Pending -> Approved, but only when the fingerprint still matches. The
-    /// implementation must make the check and the transition one atomic step.
+
+    async fn save_approval(&self, approval: &Approval) -> PortResult<()>;
+    async fn approval(&self, approval_ref: &ApprovalRef) -> PortResult<Option<Approval>>;
+    async fn list_approvals(&self) -> PortResult<Vec<Approval>>;
+    /// Pending -> Granted only on exact fingerprint match, atomically.
     async fn consume_approval(
         &self,
-        id: &str,
-        fingerprint: &str,
-    ) -> PortResult<Option<ApprovalRequest>>;
-    /// Pending -> Denied, with the same fingerprint guard.
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<Option<Approval>>;
+    /// Pending -> Denied only on exact fingerprint match, atomically.
     async fn deny_approval(
         &self,
-        id: &str,
-        fingerprint: &str,
-    ) -> PortResult<Option<ApprovalRequest>>;
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<Option<Approval>>;
 }
 
 /// Append-only typed perception and trace headers (ADR-0035).
 ///
-/// This is deliberately separate from `StateRepository`: legacy adapters keep
-/// compiling unchanged, and the typed path never writes raw WhatsApp identity.
+/// This is deliberately separate from lifecycle state, and the typed path never
+/// writes raw WhatsApp identity.
 #[async_trait]
 pub trait ObservationStore: Send + Sync {
     /// Append one immutable observation. Repeating the same value is a no-op;
@@ -215,15 +203,26 @@ pub trait ObservationStore: Send + Sync {
     async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()>;
     async fn trace(&self, trace_ref: &TraceRef) -> PortResult<Option<TraceRecord>>;
     async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>>;
+    /// Append one attempt to the one trace for this correlation key. This never
+    /// creates a second trace and never rewrites an earlier attempt.
+    async fn append_attempt(&self, trace_ref: &TraceRef, attempt: &TraceAttempt) -> PortResult<()>;
 }
 
 /// Control-plane side of approvals. Implemented by the agent use case; the HTTP
 /// adapter depends only on this port, never on the agent crate.
 #[async_trait]
 pub trait ApprovalPort: Send + Sync {
-    async fn pending(&self) -> PortResult<Vec<ApprovalRequest>>;
-    async fn approve(&self, id: &str, fingerprint: &str) -> PortResult<()>;
-    async fn deny(&self, id: &str, fingerprint: &str) -> PortResult<()>;
+    async fn pending(&self) -> PortResult<Vec<Approval>>;
+    async fn approve(
+        &self,
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<()>;
+    async fn deny(
+        &self,
+        approval_ref: &ApprovalRef,
+        fingerprint: &ApprovalFingerprint,
+    ) -> PortResult<()>;
 }
 
 /// Live notifications for the control plane. Implementations must never be the

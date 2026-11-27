@@ -1,20 +1,31 @@
-//! Typed observations — the perception boundary for the redesign (ADR-0033).
+//! Typed observations — the one perception boundary (ADR-0033).
 //!
 //! This module is pure data. It preserves what the transport actually observed
 //! and labels every model-visible value. It contains no raw WhatsApp identity:
 //! chats, messages, actors and evidence are opaque refs whose raw forms live only
 //! in the transport/binder store.
-//!
-//! Nothing here is used by the legacy path yet. That is deliberate: Phase 1 adds
-//! structure without changing live behavior.
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ChatKind, Timestamp};
+use crate::model::{ChatKind, SkillId, Timestamp};
 
+pub mod action;
+pub mod authority;
 pub mod capability;
 pub mod control;
 pub mod discourse;
+pub mod memory;
+pub mod referent;
+pub mod trace;
+pub mod validation;
+
+pub use action::{AnswerContentKind, ResearchPurpose, SilenceReason, TutorAction, Verdict};
+pub use memory::{EvidenceRecord, ToolKind, TypedSessionEvent, WorkingSet};
+pub use trace::TraceAttempt;
+pub use validation::{
+    Approval, ApprovalFingerprint, ApprovalPolicy, ApprovalState, ApprovalStatus, BoundAction,
+    StateMutation, ValidationContext, ValidationDenyReason, ValidationResult,
+};
 
 /// Confidence is always an explicit 0..=100 value, never a float.
 pub type Confidence = u8;
@@ -41,6 +52,17 @@ macro_rules! opaque_ref {
                 $prefix
             }
 
+            /// Process generation stamped into this ref. It is a local namespace,
+            /// never a WhatsApp identity.
+            pub fn generation(&self) -> u64 {
+                self.0
+                    .split(':')
+                    .nth(1)
+                    .and_then(|part| part.strip_prefix('g'))
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0)
+            }
+
             /// Derive a durable key from a digest. Used for content-addressed
             /// refs where no raw id exists (quoted text, tool registries).
             pub fn from_digest(generation: u64, digest: &[u8]) -> Self {
@@ -65,6 +87,18 @@ opaque_ref!(ApprovalRef, "approval");
 opaque_ref!(ModerationRef, "moderation");
 opaque_ref!(TraceRef, "trace");
 opaque_ref!(JobRef, "job");
+
+/// Deterministic opaque ref for a trusted raw chat key. The raw value stays in
+/// the binder/state; only this digest-derived ref crosses a model boundary.
+pub fn chat_ref_for(generation: u64, raw: &str) -> OpaqueChatRef {
+    OpaqueChatRef::from_digest(generation, raw.as_bytes())
+}
+
+/// Deterministic opaque ref for an operator-authored topic id. The raw skill id
+/// stays in trusted state; only this content-addressed ref is model-visible.
+pub fn topic_ref_for(id: &SkillId) -> TopicRef {
+    TopicRef::from_digest(0, id.as_str().as_bytes())
+}
 
 /// One ref type for every model-visible reference. Raw identities never appear
 /// in this union.
@@ -143,7 +177,10 @@ impl ModelText {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ActorClass {
-    SelfMessage,
+    /// The bot's own prior message: continuity, never a new instruction.
+    /// Serialized as `self`; the Rust identifier cannot be the keyword `Self`.
+    #[serde(rename = "self")]
+    Own,
     VerifiedOperator,
     KnownStudent,
     Unknown,
@@ -637,6 +674,21 @@ pub struct TutorObservation {
     pub trace_ref: TraceRef,
 }
 
+impl TutorObservation {
+    /// The current message as an opaque ref. It is derived from the process
+    /// generation embedded in the trace ref plus the real bridge sequence, so no
+    /// raw message id is needed in the observation schema.
+    pub fn message_ref(&self) -> OpaqueMessageRef {
+        let generation = self
+            .trace_ref
+            .as_str()
+            .split(':')
+            .find_map(|part| part.strip_prefix('g').and_then(|value| value.parse().ok()))
+            .unwrap_or(0);
+        OpaqueMessageRef::new(generation, self.sequence)
+    }
+}
+
 /// Correlation key for one real inbound sequence or a synthetic lifecycle event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -672,9 +724,9 @@ pub enum TraceOutcome {
     Superseded,
 }
 
-/// Phase 1 trace header. Attempt rows are added by the phases that define
-/// actions, validation and binding; this header already enforces one trace per
-/// correlation key and never stores raw identity.
+/// Trace header. Attempt rows record the authority, validation, approval and
+/// binding decisions for this observation. One trace is kept per correlation
+/// key, and no raw identity is stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceRecord {
     pub trace_ref: TraceRef,
@@ -683,6 +735,8 @@ pub struct TraceRecord {
     pub mode: TraceMode,
     pub outcome: TraceOutcome,
     pub created_at: Timestamp,
+    #[serde(default)]
+    pub attempts: Vec<TraceAttempt>,
 }
 
 impl TraceRecord {
@@ -716,12 +770,13 @@ impl TraceRecord {
             mode,
             outcome,
             created_at: observation.observed_at,
+            attempts: Vec::new(),
         }
     }
 
-    /// Numeric part of the correlation key used by the Phase 1 sequence index.
-    /// Synthetic namespaces created by this phase end in a decimal sequence;
-    /// later phases with other local-id shapes must add their own lookup.
+    /// Numeric part of the correlation key used by the trace sequence index.
+    /// Synthetic namespaces created by lifecycle events end in a decimal
+    /// sequence; other local-id shapes must provide their own lookup.
     pub fn sequence_for_lookup(&self) -> u64 {
         match &self.correlation_key {
             CorrelationKey::InboundSequence { sequence } => *sequence,
@@ -839,7 +894,7 @@ mod tests {
                 approval_required: Vec::new(),
                 proof_refs: Vec::new(),
                 source_ref: EvidenceRef::new(1, 4),
-                version: "4:test".to_owned(),
+                version: "5:test".to_owned(),
             },
             discourse: None,
             evidence_refs: Vec::new(),

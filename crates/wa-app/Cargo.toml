@@ -19,10 +19,6 @@ live = ["wa-whatsapp/live"]
 name = "provider_smoke"
 required-features = ["rig"]
 
-[[example]]
-name = "live_observe"
-required-features = ["live"]
-
 [dependencies]
 async-trait.workspace = true
 wa-domain.workspace = true

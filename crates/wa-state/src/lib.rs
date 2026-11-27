@@ -1,4 +1,4 @@
-//! `StateRepository` adapters.
+//! Typed state adapters: durable lifecycle facts and append-only perception.
 
 #[cfg(feature = "memory")]
 pub mod memory;

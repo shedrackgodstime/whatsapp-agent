@@ -1,148 +1,167 @@
-# whatsapp-agent
+# WhatsApp Agent
 
-A standalone, Rust-only agentic control service for WhatsApp group tutoring.
-It is **not** a WhatsApp protocol implementation: the transport is an adapter
-behind a port. One process owns config → driver → providers → permission-gated
-tools → event stream → persistent state. It runs on this PC only; the live
-transport is opt-in and bounded to the configured allowlist.
+A typed observation → authority → action agent for one bound study group.
+`wa-whatsapp` maps real whatsrust events into immutable domain observations;
+`wa-agent` asks one domain authority for a single `TutorAction`; validation and
+binding turn that action into an outbound effect presented once at the
+WhatsApp-native boundary.
 
-The goal of this repository is **cheap, safe change**. Which adapter we start with
-is unimportant; what matters is that replacing, extending, removing, or updating any
-one part is a local edit with a known blast radius.
+The model only proposes content or grounded study answers. It never chooses a
+chat, a recipient, a permission, or an approval. There is no second
+model-driven control loop and no fallback path around the domain authority
+(ADR-0033 and later ADRs describe this typed design; ADR-0024 and ADR-0025 are
+history where they conflict).
 
-## Start here
+## What is enabled today
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — dependency rule, driver host, session events, ports.
-- [docs/CHANGE-PLAYBOOK.md](docs/CHANGE-PLAYBOOK.md) — "I want to change X" → exact files touched.
-- [docs/SAFETY.md](docs/SAFETY.md) — untrusted-input, question, and approval rules.
-- [docs/RUST-GUIDES.md](docs/RUST-GUIDES.md) — the engineering standards we hold ourselves to.
-- [docs/adr/](docs/adr/) — one Architecture Decision Record per boundary decision.
-- ADR-0025 is the current tutoring design. ADR-0024 is retained as a superseded
-  historical record; its phase/classifier approach was rejected.
+- Typed perception with opaque chat/message refs bound in the same process
+  generation; only `wa-whatsapp` names whatsrust types.
+- One authority (`wa_domain::observation::authority::decide`) returning a
+  `TutorAction`, followed by `validate` and `bind(...).presented()` as the only
+  outbound path.
+- Exact operator commands (`/audit`, `/tools` or `/capabilities`, `/complete`
+  or `/done`, `/reply` or `/say`, `/search` or `/web`, `/fetch` or `/read`,
+  `/ask` or `/question`, `/react 👍` or `/reaction 👍`, and `/moderate` with
+  `warn`, `revoke`, or `remove`). Group text is always study data, never a
+  partial command.
+- Approval-gated replies and destructive moderation using one `ApprovalPolicy`
+  and bound-action fingerprints.
+- Topic-driven lessons from `config/topics.json` using RFC 3339 `scheduled_for`
+  timestamps; the file loader also accepts an epoch `next_due` cursor. Dated
+  one-shot topics retire after their opening; recurring plans advance a cursor.
+- SQLite or in-memory state with immutable observations and typed topics.
+- Content-only model adapters (default `rig`; `live` enables the WhatsApp
+  transport), a token-gated web control plane, and SSE approval events.
+
+Out of scope: PC-only operation, one bound group
+(`120363414161396572@g.us`), no unlink, no systemd, no shell-from-WhatsApp, no
+reaction/forward begging, and one short footer after teaching. See
+[docs/SAFETY.md](docs/SAFETY.md) for the full boundary.
 
 ## Quickstart
 
 ```bash
-cargo check --workspace
-cargo test --workspace
-cp .env.example .env               # local secrets; .env is gitignored
-cargo run -p wa-app                 # model-backed tutor driver when keys are present; dry-run WhatsApp sink
-cargo run -p wa-app --no-default-features  # fully offline: rule driver, no provider calls
-cargo run -p wa-app --features live        # real WhatsApp via whatsrust (linked session required)
+# 1. Local verification (no bridge, no network writes)
+cargo fmt --all -- --check
+cargo check --workspace --all-features --all-targets
+cargo test --workspace --all-features
+cargo check --workspace --all-targets --no-default-features
+./scripts/check-independent.sh
+cargo audit
+cargo test -p wa-agent --test typed_parity -- --nocapture
+
+# 2. Provide credentials and config
+export OPENAI_API_KEY=...        # or GROQ_API_KEY / NVIDIA_API_KEY
+export WA_ADMIN_TOKEN=...        # protects the local control plane
+# config/config.toml is schema v5; edit locally or over SSH, never from chat.
+
+# 3. Start the binary (add --features live only for the real bridge)
+WA_CONFIG=config/config.toml cargo run -p wa-app --bin wa-app
+
+# 4. Local probes and control (from the PC, with the admin token)
+curl -s http://127.0.0.1:8081/health
+curl -s http://127.0.0.1:8081/ready
+curl -s -H "Authorization: Bearer $WA_ADMIN_TOKEN" http://127.0.0.1:8081/topics
+curl -s -H "Authorization: Bearer $WA_ADMIN_TOKEN" http://127.0.0.1:8081/audit
 ```
 
-The default binary includes the rig provider adapter. It calls a model only when
-the keys named in `config/config.toml` are available from the environment or the
-local `.env`; otherwise it logs the missing credential and uses the offline rule
-driver. The default WhatsApp transport is a dry-run sink — no session, no sends
-to the network. The live adapter is opt-in with `--features live` and reads
-`[whatsapp]` settings (session DB, allowed numbers, pacing); it must be validated
-against a linked session before it is enabled. See ADR-0008. Operator instructions
-in `config/AGENTS.md` and `config/skills/*/SKILL.md` are trusted context loaded
-every turn. They are not executable, are kept separate from group messages, and
-can be edited over SSH without a restart (ADR-0018).
+Do not send probe messages or exercise approvals in a test chat. Use the local
+probes and DB/state files for verification.
 
-## How the tutor behaves
+## Model provider checks
 
-There is no phase machine and no student-turn classifier. `TutorDriver` reads a
-durable session event stream and decides what a human tutor would do: explain,
-affirm, correct, clarify, summarize, ask one useful question, or stay quiet. A
-reply does not owe a question. Silence is a valid turn.
+The default build uses the `rig` adapter. Check the configured completion
+endpoint without any WhatsApp traffic:
 
-A tracked question exists only when the model calls the `ask_question` tool. The
-driver stores at most one open question per group and rejects a near-duplicate.
-A question mark in ordinary reply text is just conversation — it is stored as a
-tutor message but never becomes a quiz question (ADR-0026). `wa-agent` binds
-every reply to the exact verified inbound message; the model cannot choose a
-chat, message id, approval, or tool permission (ADR-0025).
+```bash
+# Reads config/config.toml and credentials from .env; no WhatsApp transport.
+cargo run -p wa-app --example provider_smoke
+```
 
-The driver receives a trusted capability projection of its WhatsApp environment
-instead of raw bridge schemas. It sees the current message handle, bounded
-read-only recent refs, whether the student quoted a message, and the tools it may
-use. It can choose a WhatsApp quote reply or a single allowlisted emoji reaction,
-but targets are opaque handles resolved by the use case. Raw `whatsrust`
-capabilities stay behind the transport; only the safe projection reaches the
-model (ADR-0027).
+The example prints `provider returned: ...` on success. The `live` feature adds
+only the whatsrust transport; it does not add a second session or a second
+agent.
 
-An operator listed in `config.control_senders` can ask `/audit` (or `/audit N`,
-`1..=12`) in the group for a deterministic, quote-bound status and capability
-report. The exact `/tools` or `/capabilities` command returns the trusted tool
-catalog the same way. These commands are handled before the driver, never
-interpreted by the model, and sanitized so no raw ids or audit detail appear in
-the group. Other senders and malformed forms are treated as ordinary chat
-(ADR-0028, ADR-0029).
+## Configuration
 
-In normal chat the operator can ask what the agent can do; the model answers
-from that same trusted catalog. Ordinary chat is never a command: the tutor owns
-the lesson and decides when its own teaching tools help. Exact sender-bound
-commands (`/reply`, `/search`, `/fetch`, `/react`, `/ask`, `/complete`,
-`/moderate`) execute before the model with content-only payloads and targets
-bound to the current message. Destructive variants stop at a fingerprint-bound
-approval. A shell tool is deliberately absent. Non-operators get generic
-capability talk and cannot make the model list internal tools or claim
-permissions it does not have (ADR-0029, ADR-0030).
-
-Replies use WhatsApp-native formatting, not pasted Markdown: single `*bold*`,
-`_italic_`, `~strike~`, triple-backtick blocks, inline backticks, and
-line-leading list or quote markers. The model is prompted for that syntax and
-uses it sparingly: short keywords, real steps or options, ordered numbers,
-quoted words, and exact values only. A pure outbound presentation layer
-normalizes common Markdown before any send.
-Code blocks stay literal, every message still reads as plain text on older
-clients, and formatting never influences targets or permissions (ADR-0031).
-
-Lessons are driven by `config/topics.json`. Each row carries a destination chat,
-an RFC 3339 `scheduled_for`, and a trusted brief; the scheduler opens due rows
-and the model writes the tutorial from the brief and local skills. Dated rows are
-one-shot by default; recurring rows keep a cadence and saved cursor. The
-scheduler owns when and where; `LessonWriter` owns what is said (ADR-0021). An
-opening ends naturally and never stores a question from its prose.
-
-## Provider setup
-
-`config/config.toml` uses schema v3. Each `[[providers]]` entry names the env var
-that holds its API key; secrets are never stored in the file. Resolution goes
-through the domain `SecretReader` port: `<NAME>_FILE` wins over `<NAME>`, and an
-unreadable `_FILE` fails closed. The `[whatsapp]` section holds the live bridge's
-session DB and pacing settings. Model strings are
-`<provider_id>:<provider model name>`, so changing provider is a config edit.
-Only the first colon separates the provider; model names may contain slashes.
-To check the wired provider without touching WhatsApp, run
-`cargo run -p wa-app --example provider_smoke` from the repository root; it makes
-one bounded driver turn and prints the `TurnOutcome`, never the key. Config and
-local `.env` edits reload live; process variables require a restart.
+Minimal shape of `config/config.toml` (unknown keys are rejected):
 
 ```toml
+schema_version = 5
+default_model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
+allowed_chats = ["120363414161396572@g.us"]
+control_senders = ["2348106356842"]
+tutor_enabled = true
+
 [[providers]]
 id = "nvidia"
 kind = "OpenAiCompatible"
 api_key_env = "NVIDIA_API_KEY"
 base_url = "https://integrate.api.nvidia.com/v1"
 
+# Ordered candidates; fallbacks are tried in order, never selected by chat text.
 [[routes]]
-task = "Reply"
 model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
 fallback = ["groq:openai/gpt-oss-120b"]
+
+[limits]
+max_messages_per_minute = 20
+require_approval = ["revoke_message", "remove_participants", "change_membership"]
+
+[admin]
+bind = "127.0.0.1:8081"
+token_env = "WA_ADMIN_TOKEN"
 ```
+
+`tutor_enabled` is the only trusted kill switch; `false` denies outbound side
+effects and has no fallback path. Provider keys stay in environment variables
+named by `api_key_env`. Chat cannot change config.
+
+## Topics and lessons
+
+`config/topics.json` is the typed lesson source. A topic carries a destination
+JID, a subject, a body, and a timestamp. Values in `scheduled_for` are RFC 3339;
+an epoch `next_due` number is accepted at load time as the initial cursor. A
+dated topic with `one_shot = true` retires after its opening; recurring plans
+keep a saved next cursor. The scheduler dispatches due topics through the same
+validator/binder path as replies. The control plane exposes `GET /topics` and
+`POST /topics` (one typed topic per post); edits to the JSON file are picked up
+on the next load.
+
+## Events, approvals, audit
+
+- `GET /events` — typed agent events, including `approval.pending` and
+  `observation.appended`.
+- `GET /approvals` — pending approvals with their bound-action fingerprints.
+- `POST /approvals/{id}/approve` and `/deny` with a JSON body
+  `{"fingerprint": "..."}` — consume a pending approval; a mismatched
+  fingerprint fails closed.
+- `GET /audit` — sparse durable facts such as `topic.sent`, `lesson.opened`, and
+  `moderation.requested`. Per-turn decisions live in immutable observations and
+  trace attempts, not in this endpoint.
+
+`GET /settings` reads the effective config. Config changes are made by editing
+`config/config.toml` locally or over SSH and restarting the process; chat cannot
+change it.
 
 ## Crate map
 
-| Crate | Role | Depends on |
-|---|---|---|
-| `wa-domain` | Pure types, rules, ports. No framework, no DB, no IO library. | serde, thiserror, async-trait |
-| `wa-agent` | Driver host: screen → drive → act → audit. | `wa-domain` only |
-| `wa-config` | `figment` + `notify` adapter for `ConfigProvider`; `SecretReader` from env; trusted local instruction and lesson-plan files. | `wa-domain` |
-| `wa-state` | SQLite adapter for `StateRepository` + in-memory fake, including session events. | `wa-domain` |
-| `wa-llm` | `TutorDriver` adapters: rig provider router, typed tools, bounded step loop, offline echo/rule fallbacks. | `wa-domain` |
-| `wa-whatsapp` | Transport ports. Dry-run default; opt-in `whatsrust` live bridge. | `wa-domain` |
-| `wa-scheduler` | `ScheduleSink` interval driver and topic-driven lesson dispatch. | `wa-domain` |
-| `wa-web` | Axum control plane: public probes, token-gated settings/topics/audit/SSE/approvals. | `wa-domain` |
-| `wa-mcp` | Future native MCP surface. Descriptor only today. | none |
-| `wa-app` | Composition root: the single binary, wiring, shutdown, hot driver swap. | all adapters |
-| `wa-contracts` | Shared conformance suite every adapter must pass. | `wa-domain`, tokio |
+| Crate | Role |
+| --- | --- |
+| `wa-domain` | Observation types, authority, validation, binding, ports, policy, presentation |
+| `wa-agent` | Single `Agent` use-case runner and typed parity gate |
+| `wa-config` | Typed config and topic-file loading |
+| `wa-whatsapp` | Typed perception, opaque refs, live and dry-run transports |
+| `wa-llm` | Content-only model adapters (`ContentComposer`, `ResearchRunner`, `LessonComposer`) |
+| `wa-scheduler` | Topic scheduling and validation |
+| `wa-state` | `TypedStateRepository`, `ObservationStore`, approvals, SQLite/memory |
+| `wa-web` | Public probes and token-gated control plane |
+| `wa-mcp` | Descriptor only; no runtime control |
+| `wa-app` | Composition root and feature wiring |
 
-## The one rule
+## Further reading
 
-Dependencies point inward. `wa-domain` imports no adapter crate, and adapters never
-leak their framework types into a port. If a change forces you to edit a crate in the
-"Does not touch" column of the change playbook, the boundary is wrong — fix it first.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — ports, flows, and boundaries
+- [docs/CHANGE-PLAYBOOK.md](docs/CHANGE-PLAYBOOK.md) — what to change where
+- [docs/RUNBOOK.md](docs/RUNBOOK.md) — local, SSH, and live-boundary operations
+- [docs/SAFETY.md](docs/SAFETY.md) — trust labels and hard boundaries

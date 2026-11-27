@@ -1,66 +1,61 @@
 # Change playbook
 
-The point of this project is that the left column stays local. If a change in the
-left column forces edits in the "Does not touch" column, the boundary is wrong.
-Fix the boundary first, then make the change.
+Use this when changing the typed observation/action agent. ADR-0033 and later
+ADRs describe the current design; ADR-0024 and ADR-0025 are history. Keep ADRs
+and the CHANGELOG
+untouched — this file, [ARCHITECTURE.md](../ARCHITECTURE.md),
+[README.md](../README.md), [RUNBOOK.md](RUNBOOK.md), and
+[SAFETY.md](SAFETY.md) are where current behavior is described.
 
-Agent-layer changes must also satisfy the written redesign contract in
-[`docs/redesign/`](redesign/README.md) and
-[ADR-0033](adr/0033-observation-action-architecture.md). Do not add a prose patch
-where a typed field is missing.
+## Where a change belongs
 
-| You want to… | Touch | Does not touch |
-|---|---|---|
-| Change model/provider | `config/config.toml` route + `wa-llm` | domain, agent, web, whatsapp |
-| Add Anthropic/Gemini/Ollama/Groq | new module in `wa-llm`, one config route | everything else |
-| Replace `rig-core` with another SDK (for example `adk-rust`, only by new ADR) | rewrite `wa-llm` behind `TutorDriver`, rerun contract tests | domain action/trust schemas, agent binding, web, state |
-| Change WhatsApp transport library | rewrite `wa-whatsapp` only | reasoning, policy, web |
-| Add a second chat channel | new adapter implementing `InboundStream` + `MessageSink` | agent, domain, scheduler |
-| Swap cron → Restate (only by new ADR) | rewrite `wa-scheduler` or implement `ScheduleSink` in `wa-whatsapp` | agent decision/binding, domain schemas |
-| Delete the web UI | delete `wa-web` member + remove from `wa-app` | domain still testable |
-| Move config from files → web DB | new `ConfigProvider` impl in `wa-state`, keep figment for SSH | no other crate reads raw config |
-| Add a new skill format | new `SkillSource` impl in `wa-config` | agent logic |
-| Change DB schema | new numbered migration in `wa-state`, update `From<Row>` | domain types |
-| Change spam/injection rule | `wa-domain/src/policy.rs` + its unit tests | adapters, LLM, transport |
-| Add a new driver tool | `TutorAction` arm + validator + binder + trace in domain/agent, register once; legacy `TurnOutcome` is frozen except for the compatibility adapter | transport internals, approval ids |
-| Remove MCP entirely | delete `wa-mcp` member + wiring | nothing depends on it |
-| Change approval rule | `wa-domain::policy::{moderation_requires_approval, reply_requires_approval}` + tests | adapters |
-| Change how replies look | `wa-domain/src/presentation.rs` + presentation hints in `wa-llm`, ADR-0031; prompts are non-authoritative hints | typed action semantics, targets, approvals |
-| Change admin listen address | `config/config.toml` only | code |
-| Change what the agent can perceive | typed `TutorObservation` mapper + domain type + conformance test | prompt heuristics, runner target logic |
-| Change a teaching decision | `TutorAction` variant/schema + validator + binder + trace | chats, raw ids, approvals, transport internals |
-| Change durable memory | typed `SessionEvent`/`WorkingSet` + replay test | audit-string parsing, `[R1]` digest reparsing |
-| Remove a heuristic | typed replacement + replay evidence + contract note | safety guarantees, live behavior without a gate |
+| Change | Files to touch | Gate |
+| --- | --- | --- |
+| New inbound surface | `wa-whatsapp/src/observation.rs` mapper, a `TutorObservation` variant with trust labels/opaque refs, `wa-domain/src/observation/authority.rs`, and `crates/wa-agent/tests/typed_parity.rs` | Parity test plus `cargo test --workspace --all-features` |
+| New exact operator command | `wa-domain/src/observation/control.rs` (`ExactCommand` + parser), authority arm, `policy::sender_matches_control`, and SAFETY.md command table | Parser unit tests; unauthorized form must stay ordinary chat |
+| New outbound effect | A `TutorAction` variant, `validate`/`bind` arms, a `BoundAction` variant, `ActionSink` implementation, presentation coverage, and `ApprovalPolicy` entry if it has side effects | Conformance test through `validate → bind → presented()` |
+| New content/provider behavior | `wa-llm` (`ContentComposer`/`ResearchRunner`/`LessonComposer`) and `[[routes]]`/`[[providers]]` in typed config | `provider_smoke`; no live WhatsApp probing |
+| New topic behavior | `wa-scheduler/src/topics.rs`, `TopicSource`, `LessonWriter`, and `config/topics.json` examples | `validate_topics` plus a scheduler test |
+| Config change | `wa-domain/src/config.rs`, `wa-config` parsing, and owned docs; bump `schema_version` only for incompatible changes | Startup rejects unknown keys |
+| State/approval change | The exact port in `wa-domain/src/ports.rs`, `wa-state` SQLite + memory implementations, a backward-readable migration, and the observation store if trace data changes | `cargo check --workspace --all-targets --no-default-features` |
+| Control-plane change | `wa-web/src/router.rs` against `ApprovalPort` or `EventPublisher` only | Token-gated route test; no direct agent dependency |
 
-## How to extend safely
+## Rules
 
-1. **Add a capability, not a special case.** If a new provider/channel/storage is
-   needed, implement the port. Do not add `if provider == "…"` to the agent.
-2. **One port per capability.** If an adapter cannot implement a whole trait, split
-   the trait (interface segregation) rather than adding `unimplemented!()`.
-3. **New config keys require a schema bump** in `Settings::schema_version` and a
-   migration note. `deny_unknown_fields` makes stale editors fail loudly.
-4. **The legacy `TurnOutcome` wire is frozen** except for the compatibility
-   adapter. New behavior requires a `TutorAction` arm, a validator check, a binder
-   arm, a trace field, replay fixtures, and a new ADR if the boundary changes; see
-   `docs/redesign/08-type-and-policy-schemas.md`. New wire fields must not carry
-   chat, message, approval, or permission data.
-5. **Every new adapter gets a conformance test** in `wa-contracts` style.
-6. **Every new observation field needs a trust label and an opaque ref.** If it
-   cannot be shown safely to the model, keep it transport-only and say why.
+1. **One authority.** `wa_domain::observation::authority::decide` is the only
+   place that selects a `TutorAction`. Do not add a second controller, a
+   model-supplied action, or a bypass path.
+2. **Trust labels and opaque refs on every observation field.** If a value
+   cannot be shown safely to the model, keep it in `RawContext` or
+   transport-only state and say why in the type docs.
+3. **Validate, approve, bind, present once.** No adapter may construct a
+   `BoundAction` directly or skip `ApprovalPolicy`. Presentation belongs only in
+   `wa-domain/src/presentation.rs`.
+4. **Replace stale documentation in the same PR.** Do not append caveats over
+   old descriptions. ADRs and the CHANGELOG stay as history; only the five
+   owned current-facing docs describe today's behavior.
+5. **Every port implementation gets a conformance test** in the
+   `crates/wa-agent/tests/typed_parity.rs` style, including denial and
+   fail-closed approval cases.
+6. **Features stay additive.** `rig` remains default content; `live` only adds
+   the whatsrust transport. Never add a second session, probe message, or
+   shell-from-WhatsApp path.
 
 ## How to remove safely
 
 1. Delete the crate directory and its `[workspace.dependencies]` entry.
-2. Remove the wiring in `wa-app` only.
-3. Keep the port in `wa-domain` if anything else can implement it; delete the port
-   only when no use case references it.
-4. Run `cargo check --workspace --no-default-features` — dead feature links show up.
+2. Remove only the wiring in `wa-app`.
+3. Keep a port in `wa-domain` while any use case still references it; delete the
+   port when nothing does.
+4. Run `cargo check --workspace --all-targets --no-default-features` to expose
+   dead feature links.
 
 ## How to update safely
 
 - Patch: behavior fix inside an adapter, no port or config change.
-- Minor: new optional port method with default, new `#[non_exhaustive]` variant,
-  new feature, new migration that is backward readable.
-- Major: port signature change, removed variant, config schema bump, crate removal.
-- Dependency majors get their own PR with `cargo tree -d` review and a CHANGELOG note.
+- Minor: new optional port method with a default, new `#[non_exhaustive]`
+  variant, new feature, or new backward-readable migration.
+- Major: port signature change, removed variant, config schema bump, or crate
+  removal.
+- Dependency majors get their own PR with `cargo tree -d` review and a CHANGELOG
+  note.

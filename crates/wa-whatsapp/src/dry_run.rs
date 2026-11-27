@@ -1,149 +1,123 @@
-//! Side-effect-free transport used by the skeleton and by tests.
+//! Side-effect-free transport used by offline tests and composition.
 //!
-//! The live adapter will wrap `whatsrust::bridge::WhatsAppBridge` behind exactly
-//! the same ports. See `docs/adr/0008-whatsapp-transport-adapter.md`.
+//! It exposes the typed perception/action ports so the one typed path can be
+//! composed without a live bridge. No raw WhatsApp identity is generated or
+//! stored here.
 
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use wa_domain::PortResult;
-use wa_domain::model::{
-    ChatId, GroupInfo, Inbound, JobId, MessageId, Participant, ReactionRequest, Role,
-    ScheduledSend, SendReceipt, SendRequest, Timestamp,
+use wa_domain::observation::{
+    BoundAction, JobRef, OpaqueChatRef, QueueStatus, StateMutation, chat_ref_for,
 };
-use wa_domain::ports::{
-    GroupMutator, GroupReader, InboundStream, MessageSink, ReactionSink, ScheduleSink,
-};
+use wa_domain::ports::{ActionSink, Delivery, ObservationStream, ObservedEvent};
+use wa_domain::{PortError, PortResult};
 
 #[derive(Debug, Default)]
 struct Inner {
-    inbox: Vec<Inbound>,
-    sent: Vec<SendRequest>,
-    scheduled: Vec<ScheduledSend>,
-    revoked: Vec<MessageId>,
-    removed: Vec<Participant>,
-    reacted: Vec<ReactionRequest>,
+    observations: Vec<ObservedEvent>,
+    actions: Vec<BoundAction>,
+    generated: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct DryRunTransport {
     inner: Mutex<Inner>,
+    generation: u64,
 }
 
 impl DryRunTransport {
-    /// Push a synthetic inbound message for an end-to-end wiring test.
-    pub fn inject(&self, message: Inbound) {
+    /// Build an offline transport with the same process-scoped generation as
+    /// the live transport and the use case.
+    pub fn with_generation(generation: u64) -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            generation,
+        }
+    }
+
+    /// The generation used for deterministic chat refs.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Bind a trusted raw chat to the same opaque ref the use case derives
+    /// with `wa_domain::observation::chat_ref_for`.
+    pub fn chat_ref(&self, raw_chat: &str) -> OpaqueChatRef {
+        chat_ref_for(self.generation, raw_chat)
+    }
+
+    /// Push a typed observation for offline composition of the one typed path.
+    pub fn inject_observation(&self, event: ObservedEvent) {
         self.inner
             .lock()
             .expect("transport mutex")
-            .inbox
-            .push(message);
+            .observations
+            .push(event);
     }
 
-    pub fn sent(&self) -> Vec<SendRequest> {
-        self.inner.lock().expect("transport mutex").sent.clone()
-    }
-
-    pub fn scheduled(&self) -> Vec<ScheduledSend> {
+    /// Typed events not yet consumed through `ObservationStream::next`.
+    pub fn observations(&self) -> Vec<ObservedEvent> {
         self.inner
             .lock()
             .expect("transport mutex")
-            .scheduled
+            .observations
             .clone()
     }
 
-    pub fn revoked(&self) -> Vec<MessageId> {
-        self.inner.lock().expect("transport mutex").revoked.clone()
-    }
-
-    pub fn removed(&self) -> Vec<Participant> {
-        self.inner.lock().expect("transport mutex").removed.clone()
-    }
-
-    pub fn reacted(&self) -> Vec<ReactionRequest> {
-        self.inner.lock().expect("transport mutex").reacted.clone()
+    /// Every bound action accepted by `ActionSink::execute`, in order.
+    pub fn actions(&self) -> Vec<BoundAction> {
+        self.inner.lock().expect("transport mutex").actions.clone()
     }
 }
 
 #[async_trait]
-impl InboundStream for DryRunTransport {
-    async fn next(&self) -> PortResult<Option<Inbound>> {
-        Ok(self.inner.lock().expect("transport mutex").inbox.pop())
+impl ObservationStream for DryRunTransport {
+    async fn next(&self) -> PortResult<ObservedEvent> {
+        self.inner
+            .lock()
+            .expect("transport mutex")
+            .observations
+            .pop()
+            .ok_or_else(|| PortError::Unavailable("no queued typed observation".to_owned()))
     }
 }
 
 #[async_trait]
-impl MessageSink for DryRunTransport {
-    async fn send(&self, request: &SendRequest) -> PortResult<SendReceipt> {
+impl ActionSink for DryRunTransport {
+    async fn execute(&self, action: &BoundAction) -> PortResult<Delivery> {
+        let transport_action = matches!(
+            action,
+            BoundAction::SendBound { .. }
+                | BoundAction::ReactBound { .. }
+                | BoundAction::QuestionBound { .. }
+                | BoundAction::StateBound {
+                    mutation: StateMutation::RecordModeration { .. },
+                    ..
+                }
+        );
+        if !transport_action {
+            let kind = match action {
+                BoundAction::ResearchBound { .. } => "research",
+                BoundAction::NoopBound { .. } => "noop",
+                BoundAction::StateBound {
+                    mutation: StateMutation::CompleteTopic { .. },
+                } => "complete_topic",
+                _ => "state",
+            };
+            return Err(PortError::Invalid(format!(
+                "{kind} action is not a WhatsApp transport send"
+            )));
+        }
+        // Moderation actions are recorded here; only the live transport maps
+        // approved revoke/remove to destructive bridge operations.
         let mut inner = self.inner.lock().expect("transport mutex");
-        inner.sent.push(request.clone());
-        Ok(SendReceipt {
-            job: JobId::try_new(format!("dry-{}", inner.sent.len()))
-                .expect("generated id is valid"),
-            accepted_at: Timestamp::from_secs(0),
+        inner.actions.push(action.clone());
+        inner.generated = inner.generated.wrapping_add(1);
+        Ok(Delivery {
+            job_ref: Some(JobRef::new(0, inner.generated)),
+            wa_message_id_ref: None,
+            status: QueueStatus::Queued,
         })
-    }
-}
-
-#[async_trait]
-impl ReactionSink for DryRunTransport {
-    async fn react(&self, request: &ReactionRequest) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("transport mutex")
-            .reacted
-            .push(request.clone());
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl ScheduleSink for DryRunTransport {
-    async fn send_at(&self, request: &SendRequest, at: Timestamp) -> PortResult<ScheduledSend> {
-        let mut inner = self.inner.lock().expect("transport mutex");
-        let scheduled = ScheduledSend {
-            job: JobId::try_new(format!("dry-sched-{}", inner.scheduled.len() + 1))
-                .expect("generated id is valid"),
-            request: request.clone(),
-            at,
-        };
-        inner.scheduled.push(scheduled.clone());
-        Ok(scheduled)
-    }
-}
-
-#[async_trait]
-impl GroupReader for DryRunTransport {
-    async fn info(&self, chat: &ChatId) -> PortResult<GroupInfo> {
-        Ok(GroupInfo {
-            chat: chat.clone(),
-            subject: "dry-run group".to_owned(),
-            participants: Vec::new(),
-        })
-    }
-}
-
-#[async_trait]
-impl GroupMutator for DryRunTransport {
-    async fn revoke(&self, _chat: &ChatId, message: &MessageId) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("transport mutex")
-            .revoked
-            .push(message.clone());
-        Ok(())
-    }
-
-    async fn remove(&self, _chat: &ChatId, sender: &Participant) -> PortResult<()> {
-        self.inner
-            .lock()
-            .expect("transport mutex")
-            .removed
-            .push(sender.clone());
-        Ok(())
-    }
-
-    async fn set_role(&self, _chat: &ChatId, _sender: &Participant, _role: Role) -> PortResult<()> {
-        Ok(())
     }
 }

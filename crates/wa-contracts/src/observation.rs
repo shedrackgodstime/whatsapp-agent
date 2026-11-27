@@ -1,4 +1,4 @@
-//! Conformance checks for the Phase 1 typed store (ADR-0035).
+//! Conformance checks for the typed observation store (ADR-0035).
 
 use wa_domain::fakes::sample_observation;
 use wa_domain::observation::{

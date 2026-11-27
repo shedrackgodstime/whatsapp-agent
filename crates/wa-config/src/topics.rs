@@ -5,8 +5,8 @@
 //! `scheduled_for` timestamp; when it is due the scheduler hands the topic to
 //! the lesson writer, which composes the tutorial with the model.
 //!
-//! Both the dated form and the legacy epoch form are accepted, so an existing
-//! plan keeps loading while operators migrate.
+//! Both the RFC 3339 date form and the epoch-seconds form are accepted, so an
+//! existing plan keeps loading while operators migrate.
 
 use std::collections::HashSet;
 use std::fs;
@@ -52,7 +52,7 @@ struct TopicFile {
     topics: Vec<TopicEntry>,
 }
 
-/// One operator row. `brief` is preferred; `body` is the legacy spelling.
+/// One operator row. `brief` is preferred; `body` is the original spelling.
 /// Exactly one of `scheduled_for` and `next_due` must supply the first cursor.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +67,7 @@ struct TopicEntry {
     /// RFC 3339, for example `2026-11-27T07:30:00+01:00`.
     #[serde(default)]
     scheduled_for: Option<String>,
-    /// Legacy epoch seconds.
+    /// Epoch seconds cursor.
     #[serde(default)]
     next_due: Option<i64>,
     #[serde(default)]
@@ -189,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_a_valid_legacy_topic_file() {
+    fn loads_a_valid_epoch_topic_file() {
         let root = temp_root("valid");
         fs::write(
             root.join("topics.json"),

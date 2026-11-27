@@ -365,9 +365,15 @@ fn assert_expected(case: &Case, expected: &Expected, observation: &Value) {
         "{} source surface",
         case.name
     );
+    // The fixture predates the canonical ActorClass wire name for own
+    // messages. Keep the fixture untouched and normalize only in this test.
+    let expected_actor = match expected.actor.as_str() {
+        "self_message" => "self",
+        other => other,
+    };
     assert_eq!(
         observation["actor"],
-        json!(expected.actor),
+        json!(expected_actor),
         "{} actor",
         case.name
     );
@@ -498,9 +504,9 @@ fn read_json<T: for<'de> Deserialize<'de>>(name: &str) -> T {
 }
 
 #[test]
-fn phase1_transport_fixtures_produce_deterministic_typed_observations() {
-    let file: CaseFile = read_json("transport-only/phase1-cases.json");
-    let expected_file: ExpectedFile = read_json("observation-action/phase1-expectations.json");
+fn transport_fixtures_produce_deterministic_typed_observations() {
+    let file: CaseFile = read_json("transport-only/typed-cases.json");
+    let expected_file: ExpectedFile = read_json("observation-action/typed-expectations.json");
     assert_eq!(file.cases.len(), expected_file.cases.len());
 
     let mapper = test_mapper();
@@ -541,7 +547,7 @@ fn phase1_transport_fixtures_produce_deterministic_typed_observations() {
     }
 
     let model_fixture =
-        fs::read_to_string(fixtures_dir().join("observation-action/phase1-expectations.json"))
+        fs::read_to_string(fixtures_dir().join("observation-action/typed-expectations.json"))
             .expect("model-facing fixture is readable");
     for raw in all_forbidden {
         assert!(

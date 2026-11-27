@@ -5,11 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "ScheduleSink adapter: in-memory interval driver today."
-
-[features]
-default = ["interval"]
-interval = []
+description = "Typed, topic-driven lesson scheduling adapters."
 
 [dependencies]
 wa-domain.workspace = true
@@ -19,7 +15,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-wa-contracts.workspace = true
 wa-domain.workspace = true
 
 [lints]

@@ -1,8 +1,10 @@
 //! Live transport adapter around `whatsrust::bridge::WhatsAppBridge`.
 //!
 //! This is the only module in the workspace that is allowed to name `whatsrust`
-//! types. Everything crossing a port boundary is converted into a `wa-domain`
-//! value here, before the agent sees it.
+//! types. Every whatsrust surface is projected into a typed `TutorObservation`
+//! here, and every outbound effect is executed from a `BoundAction` whose
+//! opaque refs are resolved only through the binder. No raw chat, message,
+//! actor or vcard value crosses a port boundary.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,35 +16,62 @@ use tokio_util::sync::CancellationToken;
 use wa_domain::PortResult;
 use wa_domain::config::Settings;
 use wa_domain::error::PortError;
-use wa_domain::model::{
-    ChatId, ChatKind, GroupInfo, Inbound, IncomingReplyContext, JobId, MessageId, Participant,
-    ReactionRequest, Role, ScheduledSend, SendReceipt, SendRequest, SenderId, Timestamp,
+use wa_domain::model::{ChatId, GroupInfo, MessageId, Participant, Role, SenderId};
+use wa_domain::observation::{
+    BoundAction, ModerationAction, OpaqueActorRef, OpaqueChatRef, OpaqueMessageRef, OpaqueRef,
+    QueueStatus, StateMutation,
 };
 use wa_domain::ports::{
-    GroupMutator, GroupReader, InboundStream, MessageSink, ReactionSink, ScheduleSink,
+    ActionSink, Delivery, GroupMutator, GroupReader, ObservationStream, ObservedEvent, RawContext,
 };
 use whatsrust::bridge::{
     BridgeConfig, BridgeState, PresenceEvent, WhatsAppBridge, WhatsAppInbound,
 };
 use whatsrust::bridge_events::BridgeEvent;
-use whatsrust::outbound::{LinkPreview, OutboundOpKind, ReplyPayload, TextPayload};
 
-use crate::observation::ObservationMapper;
+use crate::observation::{MessageBinding, ObservationMapper};
 
-/// A live bridge and the inbound channel it feeds.
+/// A live bridge and the typed surfaces it feeds.
 pub struct WhatsAppTransport {
     bridge: Arc<WhatsAppBridge>,
     inbound: Mutex<mpsc::Receiver<WhatsAppInbound>>,
     presence: Mutex<mpsc::Receiver<PresenceEvent>>,
     events: Mutex<broadcast::Receiver<Arc<BridgeEvent>>>,
     observation: ObservationMapper,
+    settings: Settings,
     cancel: CancellationToken,
+    generation: u64,
+}
+
+/// The three real event sources multiplexed by `ObservationStream::next`.
+enum NextSource {
+    // The raw inbound payload is much larger than the other sources; boxing it
+    // keeps the select enum small.
+    Inbound(Option<Box<WhatsAppInbound>>),
+    Presence(Option<PresenceEvent>),
+    Bridge(Result<Arc<BridgeEvent>, broadcast::error::RecvError>),
+}
+
+/// Fallback for callers that do not coordinate scheduled sends with the binder.
+fn default_generation() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(1)
 }
 
 impl WhatsAppTransport {
-    /// Start the bridge in the background. Pairing/connection continues
-    /// asynchronously; use `state()` to observe progress.
+    /// Start the bridge in the background with a locally generated binder
+    /// generation. Callers that also schedule sends should prefer
+    /// `start_with_generation` so both sides share one chat-ref namespace.
     pub fn start(settings: &Settings) -> PortResult<Self> {
+        Self::start_with_generation(settings, default_generation())
+    }
+
+    /// Start the bridge with the process-scoped generation used by the agent's
+    /// own `chat_ref_for` calls. This makes scheduled-lesson chat refs equal to
+    /// the refs bound from observed chats.
+    pub fn start_with_generation(settings: &Settings, generation: u64) -> PortResult<Self> {
         // Presence is a real in-process bridge surface. Wiring it here keeps it
         // available as a typed observation source without a second session.
         let (presence_tx, presence_rx) = mpsc::channel(256);
@@ -59,9 +88,22 @@ impl WhatsAppTransport {
             inbound: Mutex::new(rx),
             presence: Mutex::new(presence_rx),
             events: Mutex::new(events),
-            observation: ObservationMapper::new(settings),
+            observation: ObservationMapper::with_generation(settings, generation),
+            settings: settings.clone(),
             cancel,
+            generation,
         })
+    }
+
+    /// The process-scoped generation used for every opaque ref in this binder.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Bind a trusted raw chat to the same opaque ref the use case derives
+    /// with `wa_domain::observation::chat_ref_for`.
+    pub fn chat_ref(&self, raw_chat: &str) -> OpaqueChatRef {
+        self.observation.binder().chat_ref(raw_chat)
     }
 
     pub fn state(&self) -> BridgeState {
@@ -72,7 +114,7 @@ impl WhatsAppTransport {
         self.bridge.is_connected()
     }
 
-    /// Stop accepting work. The agent's inbound loop wakes via `next()`.
+    /// Stop accepting work. The agent's observation loop wakes via `next()`.
     pub fn stop(&self) {
         self.cancel.cancel();
         self.bridge.stop();
@@ -94,18 +136,140 @@ impl WhatsAppTransport {
         self.events.lock().await.recv().await.ok()
     }
 
-    /// Typed perception surface. Currently used for binder-only job mapping;
-    /// the legacy inbound path remains the live reasoning path until the gate
-    /// is flipped in a later phase.
+    /// Typed perception surface: binder/capability helpers used by conformance
+    /// fixtures and by the use case when it needs a fresh capability snapshot.
     pub fn observation(&self) -> &ObservationMapper {
         &self.observation
     }
 
-    fn bind_job(&self, job: &JobId, chat: &ChatId) {
-        if let Ok(raw_id) = job.as_str().parse::<i64>() {
-            let chat_ref = self.observation.binder().chat_ref(chat.as_str());
-            self.observation.binder().bind_job(raw_id, chat_ref);
+    /// Enforce the configured chat allowlist on a binder-resolved raw chat.
+    /// The model never supplies this raw value or chooses a destination.
+    fn ensure_chat_allowed(&self, raw_chat: &str) -> PortResult<()> {
+        let allowed = self.settings.allowed_chats.is_empty()
+            || self
+                .settings
+                .allowed_chats
+                .iter()
+                .any(|entry| entry == raw_chat);
+        if allowed {
+            Ok(())
+        } else {
+            Err(PortError::Invalid(
+                "bound chat is not in the configured allowlist".to_owned(),
+            ))
         }
+    }
+
+    /// Resolve a bound chat through the binder and enforce the configured chat
+    /// allowlist.
+    fn resolve_chat(&self, reference: &OpaqueChatRef) -> PortResult<String> {
+        let raw = self
+            .observation
+            .binder()
+            .chat_raw(reference)
+            .ok_or_else(|| {
+                PortError::NotFound("chat ref is not bound by this transport".to_owned())
+            })?;
+        self.ensure_chat_allowed(&raw)?;
+        Ok(raw)
+    }
+
+    /// Resolve a message without assuming a chat; moderation targets carry only
+    /// an opaque message ref, so their verified chat comes from the binder.
+    fn resolve_message_any(&self, reference: &OpaqueMessageRef) -> PortResult<MessageBinding> {
+        self.observation
+            .binder()
+            .message_raw(reference)
+            .ok_or_else(|| {
+                PortError::NotFound("message ref is not bound by this transport".to_owned())
+            })
+    }
+
+    /// Resolve a bound target and verify it belongs to the same verified chat.
+    fn resolve_message(
+        &self,
+        reference: &OpaqueMessageRef,
+        raw_chat: &str,
+    ) -> PortResult<MessageBinding> {
+        let binding = self.resolve_message_any(reference)?;
+        if binding.chat != raw_chat {
+            return Err(PortError::Invalid(
+                "bound target is not in the bound chat".to_owned(),
+            ));
+        }
+        Ok(binding)
+    }
+
+    /// Send a bound text or tracked question. Presentation is already applied
+    /// by the agent, so `text.value` is sent verbatim.
+    async fn deliver_text(
+        &self,
+        chat: &OpaqueChatRef,
+        text: &str,
+        reply_to: Option<&OpaqueMessageRef>,
+    ) -> PortResult<Delivery> {
+        let raw_chat = self.resolve_chat(chat)?;
+        let wa_id = match reply_to {
+            Some(target) => {
+                let binding = self.resolve_message(target, &raw_chat)?;
+                let reply_sender = group_participant_jid(&raw_chat, &binding.sender);
+                self.bridge
+                    .send_reply_mentioned(&raw_chat, &binding.id, &reply_sender, text, &[])
+                    .await
+                    .map_err(|_| bridge_error("send reply"))?
+            }
+            None => self
+                .bridge
+                .send_message_with_id(&raw_chat, text)
+                .await
+                .map_err(|_| bridge_error("send text"))?,
+        };
+        Ok(Delivery {
+            job_ref: None,
+            wa_message_id_ref: Some(self.observation.binder().wa_message_ref(&raw_chat, &wa_id)),
+            status: QueueStatus::Sent,
+        })
+    }
+
+    /// Approved message revocation. The target chat and id come only from the
+    /// binder's record of the verified observation.
+    async fn revoke_bound(&self, reference: &OpaqueMessageRef) -> PortResult<Delivery> {
+        let binding = self.resolve_message_any(reference)?;
+        self.ensure_chat_allowed(&binding.chat)?;
+        self.bridge
+            .revoke_message(&binding.chat, &binding.id)
+            .await
+            .map_err(|_| bridge_error("revoke"))?;
+        Ok(recorded_delivery())
+    }
+
+    /// Approved participant removal. The chat and participant JID come only
+    /// from the binder's record of the verified observation.
+    async fn remove_bound(&self, reference: &OpaqueActorRef) -> PortResult<Delivery> {
+        let binding = self
+            .observation
+            .binder()
+            .actor_raw(reference)
+            .ok_or_else(|| {
+                PortError::NotFound("actor ref is not bound by this transport".to_owned())
+            })?;
+        self.ensure_chat_allowed(&binding.chat)?;
+        let participant = group_participant_jid(&binding.chat, &binding.sender);
+        self.bridge
+            .remove_participants(&binding.chat, &[participant.as_str()])
+            .await
+            .map_err(|_| bridge_error("remove participant"))?;
+        Ok(recorded_delivery())
+    }
+}
+
+/// A moderation action that is recorded by state, not delivered by WhatsApp.
+/// No job or WhatsApp message id exists for it.
+fn recorded_delivery() -> Delivery {
+    Delivery {
+        job_ref: None,
+        wa_message_id_ref: None,
+        status: QueueStatus::Queued,
     }
 }
 
@@ -143,54 +307,48 @@ fn bridge_config(settings: &Settings, presence_tx: mpsc::Sender<PresenceEvent>) 
     }
 }
 
-/// Convert one bridge event into a domain inbound. Non-text events (receipts,
-/// reactions, polls, media without captions) are deliberately dropped: they are
-/// not conversational input and must not reach the reasoner.
-fn to_inbound(raw: &WhatsAppInbound) -> Option<Inbound> {
-    let text = raw
-        .text_body()
-        .or_else(|| raw.caption())
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if text.is_empty() {
-        return None;
+/// Correlation context for an inbound observation. Raw WhatsApp identity is
+/// validated here but stays in the binder; only local ids derived from the
+/// observation sequence cross the port boundary in `RawContext`.
+fn inbound_context(raw: &WhatsAppInbound) -> PortResult<RawContext> {
+    if raw.jid.trim().is_empty() || raw.id.trim().is_empty() {
+        return Err(PortError::Invalid(
+            "inbound event is missing a bound chat or message identity".to_owned(),
+        ));
     }
-
-    let chat = ChatId::try_new(raw.jid.clone()).ok()?;
-    let id = MessageId::try_new(raw.id.clone()).ok()?;
-    let sender_value = if raw.sender.trim().is_empty() {
+    let sender = if raw.sender.trim().is_empty() {
         raw.sender_raw.as_str()
     } else {
         raw.sender.as_str()
     };
-    let sender = SenderId::try_new(sender_value).ok()?;
+    if sender.trim().is_empty() {
+        return Err(PortError::Invalid(
+            "inbound event is missing a bound sender identity".to_owned(),
+        ));
+    }
+    synthetic_context("inbound", raw.sequence)
+}
 
-    Some(Inbound {
-        id,
+/// Local-only context for synthetic surfaces. It contains no WhatsApp identity
+/// at all: those surfaces are correlated through their opaque observation refs.
+fn synthetic_context(surface: &str, sequence: u64) -> PortResult<RawContext> {
+    let namespace = match surface {
+        "inbound" => "inbound",
+        "presence" => "presence",
+        "outbound" => "outbound",
+        _ => "bridge",
+    };
+    let chat = ChatId::try_new(format!("local:{namespace}"))
+        .map_err(|_| PortError::Invalid("synthetic context has an invalid chat id".to_owned()))?;
+    let message = MessageId::try_new(format!("local:{namespace}:{sequence}")).map_err(|_| {
+        PortError::Invalid("synthetic context has an invalid message id".to_owned())
+    })?;
+    let sender = SenderId::try_new(format!("local:{namespace}:system"))
+        .map_err(|_| PortError::Invalid("synthetic context has an invalid sender id".to_owned()))?;
+    Ok(RawContext {
         chat,
-        chat_kind: if raw.is_group {
-            ChatKind::Group
-        } else {
-            ChatKind::Direct
-        },
+        message,
         sender,
-        text,
-        flags: wa_domain::model::MessageFlags {
-            forwarded: raw.flags.is_forwarded,
-            view_once: raw.flags.is_view_once,
-            from_me: raw.is_from_me,
-        },
-        received_at: Timestamp::from_secs(raw.timestamp),
-        reply_to: raw.reply_to.as_ref().map(|reply| IncomingReplyContext {
-            has_quoted_message: !reply.stanza_id.trim().is_empty(),
-            quoted_text: reply
-                .quoted_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(|text| text.chars().take(500).collect()),
-        }),
     })
 }
 
@@ -205,163 +363,166 @@ fn group_participant_jid(chat: &str, sender: &str) -> String {
     }
 }
 
-fn text_payload(request: &SendRequest) -> PortResult<String> {
-    let payload = TextPayload {
-        text: request.text.clone(),
-        mentions: request
-            .mentions
-            .iter()
-            .map(|sender| sender.as_str().to_owned())
-            .collect(),
-        link_preview: request.preview.as_ref().map(|preview| LinkPreview {
-            url: preview.url.clone(),
-            title: Some(preview.title.clone()),
-            description: Some(preview.description.clone()),
-            thumbnail_b64: None,
-        }),
+/// Bridge failures are reported without their display text: a backend error
+/// may embed a raw JID or message id, which must never reach logs or traces.
+fn bridge_error(context: &str) -> PortError {
+    PortError::Backend(format!("{context}: WhatsApp bridge operation failed"))
+}
+
+/// Research, silence and non-moderation state actions are terminal inside the
+/// use case; they are not WhatsApp side effects and must fail closed here.
+/// `RecordModeration` is handled by `ActionSink::execute` separately.
+fn non_transport_error(action: &BoundAction) -> PortError {
+    let kind = match action {
+        BoundAction::ResearchBound { .. } => "research",
+        BoundAction::NoopBound { .. } => "noop",
+        BoundAction::StateBound {
+            mutation: StateMutation::CompleteTopic { .. },
+        } => "complete_topic",
+        BoundAction::StateBound { .. } => "state",
+        _ => "bound",
     };
-    serde_json::to_string(&payload)
-        .map_err(|err| PortError::Invalid(format!("bad send payload: {err}")))
-}
-
-fn reply_payload(
-    request: &SendRequest,
-    target: &wa_domain::model::ReplyTarget,
-) -> PortResult<String> {
-    let payload = ReplyPayload {
-        text: request.text.clone(),
-        reply_to_id: target.message.as_str().to_owned(),
-        reply_to_sender: group_participant_jid(request.chat.as_str(), target.sender.as_str()),
-        mentions: request
-            .mentions
-            .iter()
-            .map(|sender| sender.as_str().to_owned())
-            .collect(),
-        has_quoted_message: false,
-    };
-    serde_json::to_string(&payload)
-        .map_err(|err| PortError::Invalid(format!("bad reply payload: {err}")))
-}
-
-fn job_id(raw: i64) -> PortResult<JobId> {
-    JobId::try_new(raw.to_string()).map_err(|err| PortError::Backend(err.to_string()))
-}
-
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
-fn bridge_error(context: &str, err: impl std::fmt::Display) -> PortError {
-    PortError::Backend(format!("{context}: {err}"))
+    PortError::Invalid(format!("{kind} action is not a WhatsApp transport send"))
 }
 
 #[async_trait]
-impl InboundStream for WhatsAppTransport {
-    async fn next(&self) -> PortResult<Option<Inbound>> {
+impl ObservationStream for WhatsAppTransport {
+    async fn next(&self) -> PortResult<ObservedEvent> {
         loop {
-            let mut guard = self.inbound.lock().await;
-            let raw = tokio::select! {
-                _ = self.cancel.cancelled() => return Ok(None),
-                message = guard.recv() => message,
+            let mut inbound = self.inbound.lock().await;
+            let mut presence = self.presence.lock().await;
+            let mut events = self.events.lock().await;
+            let selected = tokio::select! {
+                _ = self.cancel.cancelled() => return Err(PortError::Cancelled),
+                message = inbound.recv() => NextSource::Inbound(message.map(Box::new)),
+                event = presence.recv() => NextSource::Presence(event),
+                event = events.recv() => NextSource::Bridge(event),
             };
-            drop(guard);
+            drop(inbound);
+            drop(presence);
+            drop(events);
 
-            let Some(raw) = raw else {
-                return Err(PortError::Unavailable(
-                    "WhatsApp inbound channel closed".to_owned(),
-                ));
-            };
-            match to_inbound(&raw) {
-                Some(inbound) => return Ok(Some(inbound)),
-                None => tracing::debug!(kind = raw.content.kind(), "ignoring non-text inbound"),
+            match selected {
+                NextSource::Inbound(Some(raw)) => {
+                    let (observation, evidence) = self.observation.map_inbound_event(&raw);
+                    let context = inbound_context(&raw)?;
+                    return Ok(ObservedEvent {
+                        observation,
+                        evidence,
+                        raw: context,
+                    });
+                }
+                NextSource::Inbound(None) => {
+                    return Err(PortError::Unavailable(
+                        "WhatsApp inbound channel closed".to_owned(),
+                    ));
+                }
+                NextSource::Presence(Some(raw)) => {
+                    let (observation, evidence) = self.observation.map_presence_event(&raw);
+                    let context = synthetic_context("presence", observation.sequence)?;
+                    return Ok(ObservedEvent {
+                        observation,
+                        evidence,
+                        raw: context,
+                    });
+                }
+                NextSource::Presence(None) => {
+                    return Err(PortError::Unavailable(
+                        "WhatsApp presence channel closed".to_owned(),
+                    ));
+                }
+                NextSource::Bridge(Ok(event)) => match &*event {
+                    BridgeEvent::OutboundStatus(status) => {
+                        let (observation, evidence) =
+                            self.observation.map_outbound_status_event(status);
+                        let context = synthetic_context("outbound", observation.sequence)?;
+                        return Ok(ObservedEvent {
+                            observation,
+                            evidence,
+                            raw: context,
+                        });
+                    }
+                    // Inbound events are already delivered on the dedicated
+                    // channel; consuming them here would duplicate observations.
+                    BridgeEvent::Inbound(_) | BridgeEvent::Heartbeat => continue,
+                },
+                NextSource::Bridge(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                NextSource::Bridge(Err(broadcast::error::RecvError::Closed)) => {
+                    return Err(PortError::Unavailable(
+                        "WhatsApp bridge event channel closed".to_owned(),
+                    ));
+                }
             }
         }
     }
 }
 
 #[async_trait]
-impl MessageSink for WhatsAppTransport {
-    async fn send(&self, request: &SendRequest) -> PortResult<SendReceipt> {
-        let job = if let Some(target) = &request.reply_to {
-            // The bridge resolves the quoted message from its cache, so a
-            // student's answer visibly anchors the tutor's feedback.
-            let mentions: Vec<String> = request
-                .mentions
-                .iter()
-                .map(|sender| sender.as_str().to_owned())
-                .collect();
-            let reply_sender = group_participant_jid(request.chat.as_str(), target.sender.as_str());
-            let wa_id = self
-                .bridge
-                .send_reply_mentioned(
-                    request.chat.as_str(),
-                    target.message.as_str(),
-                    &reply_sender,
-                    &request.text,
-                    &mentions,
-                )
-                .await
-                .map_err(|err| bridge_error("enqueue reply", err))?;
-            JobId::try_new(wa_id).map_err(|err| PortError::Backend(err.to_string()))?
-        } else {
-            let payload = text_payload(request)?;
-            let queued = self
-                .bridge
-                .enqueue_op(request.chat.as_str(), OutboundOpKind::Text, &payload, None)
-                .await
-                .map_err(|err| bridge_error("enqueue text", err))?;
-            job_id(queued)?
-        };
-        self.bind_job(&job, &request.chat);
-        Ok(SendReceipt {
-            job,
-            accepted_at: Timestamp::from_secs(now_secs()),
-        })
-    }
-}
-
-#[async_trait]
-impl ReactionSink for WhatsAppTransport {
-    async fn react(&self, request: &ReactionRequest) -> PortResult<()> {
-        let sender = request
-            .sender
-            .as_ref()
-            .map(|sender| group_participant_jid(request.chat.as_str(), sender.as_str()));
-        self.bridge
-            .send_reaction(
-                request.chat.as_str(),
-                request.target.as_str(),
-                sender.as_deref(),
-                &request.emoji,
-                request.target_is_from_me,
-            )
-            .await
-            .map_err(|err| bridge_error("enqueue reaction", err))
-    }
-}
-
-#[async_trait]
-impl ScheduleSink for WhatsAppTransport {
-    async fn send_at(&self, request: &SendRequest, at: Timestamp) -> PortResult<ScheduledSend> {
-        let (kind, payload) = match &request.reply_to {
-            Some(target) => (OutboundOpKind::Reply, reply_payload(request, target)?),
-            None => (OutboundOpKind::Text, text_payload(request)?),
-        };
-        let queued = self
-            .bridge
-            .enqueue_op_at(request.chat.as_str(), kind, &payload, None, at.as_secs())
-            .await
-            .map_err(|err| bridge_error("enqueue scheduled message", err))?;
-        let job = job_id(queued)?;
-        self.bind_job(&job, &request.chat);
-        Ok(ScheduledSend {
-            job,
-            request: request.clone(),
-            at,
-        })
+impl ActionSink for WhatsAppTransport {
+    async fn execute(&self, action: &BoundAction) -> PortResult<Delivery> {
+        match action {
+            BoundAction::SendBound {
+                chat,
+                reply_to_current,
+                text,
+                ..
+            } => {
+                self.deliver_text(chat, &text.value, reply_to_current.as_ref())
+                    .await
+            }
+            BoundAction::QuestionBound { chat, text, .. } => {
+                self.deliver_text(chat, &text.value, None).await
+            }
+            BoundAction::ReactBound {
+                chat,
+                target,
+                emoji,
+            } => {
+                let raw_chat = self.resolve_chat(chat)?;
+                let binding = self.resolve_message(target, &raw_chat)?;
+                let sender_jid = group_participant_jid(&raw_chat, &binding.sender);
+                let sender = if binding.sender.trim().is_empty() {
+                    None
+                } else {
+                    Some(sender_jid.as_str())
+                };
+                self.bridge
+                    .send_reaction(
+                        &raw_chat,
+                        &binding.id,
+                        sender,
+                        emoji.as_str(),
+                        binding.is_from_me,
+                    )
+                    .await
+                    .map_err(|_| bridge_error("enqueue reaction"))?;
+                Ok(Delivery {
+                    job_ref: None,
+                    wa_message_id_ref: None,
+                    status: QueueStatus::Queued,
+                })
+            }
+            BoundAction::StateBound {
+                mutation:
+                    StateMutation::RecordModeration {
+                        action, target_ref, ..
+                    },
+            } => match (action, target_ref) {
+                (ModerationAction::Revoke, OpaqueRef::Message(reference)) => {
+                    self.revoke_bound(reference).await
+                }
+                (ModerationAction::Remove, OpaqueRef::Actor(reference)) => {
+                    self.remove_bound(reference).await
+                }
+                // A warning is recorded in typed state only; no destructive
+                // bridge operation is ever enqueued for it.
+                (ModerationAction::Warn, _) => Ok(recorded_delivery()),
+                _ => Err(PortError::Invalid(
+                    "moderation target does not match the action".to_owned(),
+                )),
+            },
+            other => Err(non_transport_error(other)),
+        }
     }
 }
 
@@ -372,7 +533,7 @@ impl GroupReader for WhatsAppTransport {
             .bridge
             .get_group_info(chat.as_str())
             .await
-            .map_err(|err| bridge_error("group metadata", err))?;
+            .map_err(|_| bridge_error("group metadata"))?;
         let mut participants = Vec::with_capacity(info.participants.len());
         for participant in info.participants {
             if let Ok(id) = SenderId::try_new(participant.jid) {
@@ -402,14 +563,14 @@ impl GroupMutator for WhatsAppTransport {
         self.bridge
             .revoke_message(chat.as_str(), message.as_str())
             .await
-            .map_err(|err| bridge_error("revoke", err))
+            .map_err(|_| bridge_error("revoke"))
     }
 
     async fn remove(&self, chat: &ChatId, sender: &Participant) -> PortResult<()> {
         self.bridge
             .remove_participants(chat.as_str(), &[sender.id.as_str()])
             .await
-            .map_err(|err| bridge_error("remove participant", err))?;
+            .map_err(|_| bridge_error("remove participant"))?;
         Ok(())
     }
 
@@ -430,13 +591,14 @@ impl GroupMutator for WhatsAppTransport {
                 return Err(PortError::Invalid(format!("unsupported role: {role:?}")));
             }
         };
-        result.map_err(|err| bridge_error("set role", err))
+        result.map_err(|_| bridge_error("set role"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wa_domain::observation::{ModelText, SilenceReason, SourceKind, StateMutation, TopicRef};
     use whatsrust::bridge::{
         InboundContent, MessageFlags as BridgeMessageFlags, ReplyContext as BridgeReplyContext,
     };
@@ -486,65 +648,103 @@ mod tests {
     }
 
     #[test]
-    fn reply_payload_uses_full_group_participant_jid() {
-        let request = SendRequest {
-            chat: ChatId::try_new("120363414161396572@g.us").expect("valid chat"),
-            text: "Answer".to_owned(),
-            mentions: Vec::new(),
-            preview: None,
-            reply_to: Some(wa_domain::model::ReplyTarget {
-                message: wa_domain::model::MessageId::try_new("MSG-1").expect("valid id"),
-                sender: wa_domain::model::SenderId::try_new("2348106356842").expect("valid sender"),
-            }),
-        };
-        let target = request.reply_to.as_ref().expect("reply target");
-        let payload = reply_payload(&request, target).expect("payload");
-        let value: serde_json::Value = serde_json::from_str(&payload).expect("json");
-        assert_eq!(value["reply_to_sender"], "2348106356842@s.whatsapp.net");
+    fn raw_identity_stays_in_the_binder_not_in_observation_or_context() {
+        let raw = raw_text("Good morning class", true);
+        let mapper = ObservationMapper::with_generation(&Settings::default(), 7);
+        let observation = mapper.map_inbound(&raw);
+        let context = inbound_context(&raw).expect("typed context");
+
+        let encoded = serde_json::to_string(&observation).expect("observation serializes");
+        for forbidden in [&raw.jid, &raw.id, &raw.sender, &raw.sender_raw] {
+            assert!(
+                !encoded.contains(forbidden),
+                "observation leaked raw identity"
+            );
+        }
+        assert!(context.chat.as_str().starts_with("local:inbound"));
+        assert!(context.message.as_str().starts_with("local:inbound:"));
+        assert!(context.sender.as_str().starts_with("local:inbound:"));
+        for forbidden in [&raw.jid, &raw.id, &raw.sender, &raw.sender_raw] {
+            assert!(
+                !format!("{context:?}").contains(forbidden),
+                "context leaked raw identity"
+            );
+        }
     }
 
     #[test]
-    fn text_inbound_maps_to_domain_without_bridge_types() {
-        let inbound = to_inbound(&raw_text("Good morning class", true)).expect("text maps");
-        assert_eq!(inbound.chat.as_str(), "120363414161396572@g.us");
-        assert_eq!(inbound.sender.as_str(), "2349122627494@s.whatsapp.net");
-        assert_eq!(inbound.text, "Good morning class");
-        assert_eq!(inbound.chat_kind, ChatKind::Group);
-        assert!(inbound.flags.forwarded);
-        assert_eq!(inbound.received_at, Timestamp::from_secs(1_700_000_000));
-    }
-
-    #[test]
-    fn inbound_reply_context_maps_without_exposing_raw_ids() {
+    fn quoted_raw_identity_is_binder_only() {
         let mut raw = raw_text("Yes, that one", true);
         raw.reply_to = Some(BridgeReplyContext {
             stanza_id: "RAW_MESSAGE_ID".to_owned(),
             participant: Some("2349127019076@s.whatsapp.net".to_owned()),
             quoted_text: Some("Here is the lesson".to_owned()),
         });
-        let inbound = to_inbound(&raw).expect("text maps");
-        let reply = inbound.reply_to.expect("reply context survives mapping");
-        assert!(reply.has_quoted_message);
-        assert_eq!(reply.quoted_text.as_deref(), Some("Here is the lesson"));
-        let encoded = serde_json::to_string(&reply).expect("reply context serializes");
+        let mapper = ObservationMapper::with_generation(&Settings::default(), 7);
+        let observation = mapper.map_inbound(&raw);
+        let encoded = serde_json::to_string(&observation).expect("observation serializes");
         assert!(!encoded.contains("RAW_MESSAGE_ID"));
         assert!(!encoded.contains("2349127019076"));
     }
 
     #[test]
-    fn non_text_events_never_reach_the_reasoner() {
-        let mut raw = raw_text("ignored", true);
-        raw.content = InboundContent::ReactionAdded {
-            target_id: "target".to_owned(),
-            emoji: "👍".to_owned(),
-            target_sender: None,
-        };
-        assert!(to_inbound(&raw).is_none());
+    fn synthetic_context_contains_no_transport_identity() {
+        let context = synthetic_context("outbound", 42).expect("synthetic context");
+        assert!(context.chat.as_str().starts_with("local:outbound"));
+        assert!(!context.chat.as_str().contains("whatsapp.net"));
+        assert!(!context.chat.as_str().contains("@g.us"));
+        assert!(!context.message.as_str().contains("wa_id"));
     }
 
     #[test]
-    fn blank_text_is_dropped() {
-        assert!(to_inbound(&raw_text("   ", true)).is_none());
+    fn invalid_raw_identity_errors_never_echo_the_raw_value() {
+        let mut raw = raw_text("hello", true);
+        raw.sender.clear();
+        raw.sender_raw.clear();
+        let error = inbound_context(&raw).expect_err("blank sender is invalid");
+        assert!(!format!("{error}").contains(&raw.jid));
+        assert!(!format!("{error}").contains(&raw.id));
+    }
+
+    #[test]
+    fn non_transport_actions_fail_closed_without_a_live_bridge() {
+        let topic = TopicRef::new(7, 1);
+        let actions = [
+            BoundAction::ResearchBound {
+                query: ModelText::new("find sources"),
+                allowed_sources: vec![SourceKind::WebSearch],
+                topic_ref: topic.clone(),
+            },
+            BoundAction::StateBound {
+                mutation: StateMutation::CompleteTopic { topic_ref: topic },
+            },
+            BoundAction::NoopBound {
+                reason: SilenceReason::NothingToAdd,
+            },
+        ];
+        for action in &actions {
+            let error = non_transport_error(action);
+            assert_eq!(
+                error,
+                PortError::Invalid(match action {
+                    BoundAction::ResearchBound { .. } => {
+                        "research action is not a WhatsApp transport send".to_owned()
+                    }
+                    BoundAction::StateBound { .. } => {
+                        "complete_topic action is not a WhatsApp transport send".to_owned()
+                    }
+                    _ => "noop action is not a WhatsApp transport send".to_owned(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_moderation_delivery_has_no_transport_identity() {
+        let delivery = recorded_delivery();
+        assert!(delivery.job_ref.is_none());
+        assert!(delivery.wa_message_id_ref.is_none());
+        assert_eq!(delivery.status, QueueStatus::Queued);
     }
 
     #[test]

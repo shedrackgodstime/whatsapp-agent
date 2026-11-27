@@ -1,9 +1,8 @@
 //! Exact, deterministic chat control grammar from contract 08 §9.
 //!
-//! This parser is deliberately separate from the legacy command parser: legacy
-//! behavior stays live until a later phase flips the gate. A malformed or
-//! unauthorized command is `None`, which means ordinary chat — never a partial
-//! control action and never a model instruction.
+//! This is the only chat command parser. A malformed or unauthorized command is
+//! `None`, which means ordinary chat — never a partial control action and never
+//! a model instruction.
 
 use super::{Emoji, ModerationAction};
 use crate::policy::CHAT_TOOL_ARG_MAX_CHARS;

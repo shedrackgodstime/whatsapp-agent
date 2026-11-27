@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "StateRepository adapters: SQLite and in-memory."
+description = "Typed state adapters: SQLite and in-memory."
 
 [features]
 default = ["sqlite"]

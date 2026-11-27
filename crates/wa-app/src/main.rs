@@ -1,7 +1,8 @@
 //! Composition root.
 //!
 //! This is the only place that knows every adapter. Nothing else in the workspace
-//! decides which implementation of a port is in use.
+//! decides which implementation of a port is in use. The one runtime path is the
+//! typed observation/authority/action path; there is no fallback path.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,24 +17,38 @@ use wa_agent::Agent;
 use wa_config::{EnvSecrets, FileConfigProvider, FileSkillSource, FileTopicSource};
 use wa_domain::PortResult;
 use wa_domain::config::Settings;
+use wa_domain::error::PortError;
 use wa_domain::fakes::SystemClock;
-use wa_domain::model::{
-    AuditEvent, LessonContext, LessonResearchBundle, ResearchCommand, RuntimeEvent, TurnOutcome,
-    TutorRequest,
-};
+use wa_domain::model::{AuditEvent, RuntimeEvent, Topic};
+use wa_domain::observation::ModelText;
 use wa_domain::ports::{
-    ApprovalPort, Clock, ConfigProvider, EventPublisher, IdGen, InboundStream, SecretReader,
-    SkillSource, StateRepository, TopicSource, TutorDriver,
+    ActionSink, ApprovalPort, Clock, ConfigProvider, ContentComposer, EventPublisher, IdGen,
+    LessonComposer, ObservationStore, ObservationStream, ResearchRunner, SecretReader, SkillSource,
+    TopicSource, TypedStateRepository,
 };
+#[cfg(test)]
+use wa_llm::EchoReasoner;
+#[cfg(feature = "rig")]
+use wa_llm::RigModelAdapter;
 use wa_llm::RuleReasoner;
-use wa_scheduler::{IntervalScheduler, TopicScheduler, validate_topics};
+use wa_scheduler::{TopicScheduler, validate_topics};
 use wa_state::SqliteState;
 use wa_web::AppState;
 #[cfg(not(feature = "live"))]
 use wa_whatsapp::DryRunTransport;
 
+/// One process/boot generation for every opaque ref. The transport binder and
+/// the authority use case must agree on it; a ref from an older boot never
+/// resolves in a new process.
+fn process_generation() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(1)
+}
+
 /// Process-scoped IDs. A plain sequence restarts at 1 on every boot and would
-/// overwrite audit/approval rows in SQLite; the boot stamp keeps them unique.
+/// overwrite audit/approval rows in SQLite; the boot generation keeps them unique.
 #[derive(Debug)]
 struct RuntimeIdGen {
     prefix: String,
@@ -41,13 +56,9 @@ struct RuntimeIdGen {
 }
 
 impl RuntimeIdGen {
-    fn new() -> Self {
-        let boot = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
+    fn new(generation: u64) -> Self {
         Self {
-            prefix: format!("wa-{}-{boot}", std::process::id()),
+            prefix: format!("wa-{}-{generation}", std::process::id()),
             next: AtomicU64::new(0),
         }
     }
@@ -74,86 +85,125 @@ impl EventPublisher for BroadcastEvents {
     }
 }
 
-/// Stable handle for the current driver. A reload swaps the inner adapter;
-/// readers clone it under a short lock so an in-flight model call is never
-/// cancelled or blocked by the swap.
-struct HotDriver {
-    current: RwLock<Arc<dyn TutorDriver>>,
+/// The three content-producing ports from one model adapter.
+struct ModelHandle {
+    composer: Arc<dyn ContentComposer>,
+    research: Arc<dyn ResearchRunner>,
+    lessons: Arc<dyn LessonComposer>,
 }
 
-impl HotDriver {
-    fn new(initial: Arc<dyn TutorDriver>) -> Self {
+/// Stable model handle. A reload swaps all three ports together; an in-flight
+/// call keeps using the adapter it started with.
+struct HotModel {
+    current: RwLock<ModelHandle>,
+}
+
+impl HotModel {
+    fn new(settings: &Settings, secrets: &dyn SecretReader) -> Self {
         Self {
-            current: RwLock::new(initial),
+            current: RwLock::new(build_model(settings, secrets)),
         }
     }
 
-    fn swap(&self, next: Arc<dyn TutorDriver>) {
-        *self.current.write().expect("driver lock poisoned") = next;
+    fn swap(&self, next: ModelHandle) {
+        *self.current.write().expect("model lock poisoned") = next;
+    }
+
+    fn composer(&self) -> Arc<dyn ContentComposer> {
+        Arc::clone(&self.current.read().expect("model lock poisoned").composer)
+    }
+
+    fn research(&self) -> Arc<dyn ResearchRunner> {
+        Arc::clone(&self.current.read().expect("model lock poisoned").research)
+    }
+
+    fn lessons(&self) -> Arc<dyn LessonComposer> {
+        Arc::clone(&self.current.read().expect("model lock poisoned").lessons)
     }
 }
 
 #[async_trait]
-impl TutorDriver for HotDriver {
-    async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
-        let current = self.current.read().expect("driver lock poisoned").clone();
-        current.drive_turn(request).await
-    }
-
-    async fn run_research(&self, command: ResearchCommand) -> PortResult<String> {
-        let current = self.current.read().expect("driver lock poisoned").clone();
-        current.run_research(command).await
-    }
-
-    async fn prepare_lesson_research(
+impl ContentComposer for HotModel {
+    async fn compose(
         &self,
-        context: &LessonContext,
-    ) -> PortResult<LessonResearchBundle> {
-        let current = self.current.read().expect("driver lock poisoned").clone();
-        current.prepare_lesson_research(context).await
-    }
-
-    async fn compose_lesson(&self, context: &LessonContext) -> PortResult<String> {
-        let current = self.current.read().expect("driver lock poisoned").clone();
-        current.compose_lesson(context).await
-    }
-
-    async fn compact(
-        &self,
-        previous: &wa_domain::model::SessionSummary,
-        events: &[wa_domain::model::SessionEvent],
-    ) -> PortResult<wa_domain::model::SessionSummary> {
-        let current = self.current.read().expect("driver lock poisoned").clone();
-        current.compact(previous, events).await
+        request: &wa_domain::ports::CompositionRequest,
+    ) -> PortResult<ModelText> {
+        self.composer().compose(request).await
     }
 }
 
-/// Select the driver at the composition root only. Missing credentials are not
-/// fatal: the service still runs with deterministic offline replies.
-fn build_driver(settings: &Settings, secrets: &dyn SecretReader) -> Arc<dyn TutorDriver> {
+#[async_trait]
+impl ResearchRunner for HotModel {
+    async fn run(
+        &self,
+        action: &wa_domain::observation::BoundAction,
+    ) -> PortResult<Vec<wa_domain::observation::EvidenceRecord>> {
+        self.research().run(action).await
+    }
+}
+
+#[async_trait]
+impl LessonComposer for HotModel {
+    async fn compose(
+        &self,
+        topic: &Topic,
+        evidence: &[wa_domain::observation::EvidenceRecord],
+        settings: &Settings,
+    ) -> PortResult<ModelText> {
+        self.lessons().compose(topic, evidence, settings).await
+    }
+}
+
+/// Select the content-producing adapter at the composition root only. Missing
+/// credentials are not fatal: the service still runs with an offline adapter.
+fn build_model(settings: &Settings, secrets: &dyn SecretReader) -> ModelHandle {
     #[cfg(feature = "rig")]
     {
-        match wa_llm::RigReasoner::from_settings(settings, secrets) {
-            Ok(driver) => {
-                tracing::info!(model = %settings.default_model, "model-backed tutor driver enabled");
-                Arc::new(driver)
+        match RigModelAdapter::from_settings(settings, secrets) {
+            Ok(adapter) => {
+                tracing::info!(model = %settings.default_model, "model-backed tutor enabled");
+                let adapter: Arc<RigModelAdapter> = Arc::new(adapter);
+                ModelHandle {
+                    composer: adapter.clone(),
+                    research: adapter.clone(),
+                    lessons: adapter,
+                }
             }
             Err(err) => {
-                tracing::warn!(%err, "model-backed driver unavailable; using rule driver");
-                Arc::new(RuleReasoner)
+                tracing::warn!(%err, "model-backed adapter unavailable; using offline adapter");
+                offline_model()
             }
         }
     }
     #[cfg(not(feature = "rig"))]
     {
         let _ = (settings, secrets);
-        tracing::info!("rig feature disabled; using rule driver");
-        Arc::new(RuleReasoner)
+        tracing::info!("rig feature disabled; using offline adapter");
+        offline_model()
+    }
+}
+
+fn offline_model() -> ModelHandle {
+    let adapter: Arc<RuleReasoner> = Arc::new(RuleReasoner);
+    ModelHandle {
+        composer: adapter.clone(),
+        research: adapter.clone(),
+        lessons: adapter,
+    }
+}
+
+#[cfg(test)]
+fn echo_model() -> ModelHandle {
+    let adapter: Arc<EchoReasoner> = Arc::new(EchoReasoner);
+    ModelHandle {
+        composer: adapter.clone(),
+        research: adapter.clone(),
+        lessons: adapter,
     }
 }
 
 /// Backoff that also wakes on shutdown. Returns `false` when cancelled.
-async fn pause_or_cancel(duration: Duration, cancel: &tokio_util::sync::CancellationToken) -> bool {
+async fn pause_or_cancel(duration: Duration, cancel: &CancellationToken) -> bool {
     tokio::select! {
         _ = cancel.cancelled() => false,
         _ = tokio::time::sleep(duration) => true,
@@ -164,7 +214,7 @@ async fn pause_or_cancel(duration: Duration, cancel: &tokio_util::sync::Cancella
 /// restart never re-sends a lesson or resets its schedule.
 async fn seed_topics(
     source: &dyn TopicSource,
-    state: &dyn StateRepository,
+    state: &dyn TypedStateRepository,
     clock: &dyn Clock,
     ids: &dyn IdGen,
     events: &dyn EventPublisher,
@@ -223,28 +273,27 @@ async fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|| Path::new("."));
     let config = Arc::new(FileConfigProvider::load(&config_path)?);
     let settings = config.snapshot();
+    let generation = process_generation();
 
     let state = Arc::new(SqliteState::open(Path::new("var/agent.db"))?);
-    // Local development keeps values in .env; on the VPS the same names come
-    // from the systemd EnvironmentFile. Real env vars always win over .env.
+    // Local development keeps values in .env; on the deployed host the same
+    // names come from the process environment. Real env vars always win.
     let secrets = Arc::new(EnvSecrets::with_dotenv(Path::new(".env")));
     let secret_reader: Arc<dyn SecretReader> = secrets.clone();
-    let driver = Arc::new(HotDriver::new(build_driver(
-        &settings,
-        secret_reader.as_ref(),
-    )));
+    let model = Arc::new(HotModel::new(&settings, secret_reader.as_ref()));
     #[cfg(feature = "live")]
     let transport = {
-        let live = Arc::new(wa_whatsapp::WhatsAppTransport::start(&settings)?);
+        let live = Arc::new(wa_whatsapp::WhatsAppTransport::start_with_generation(
+            &settings, generation,
+        )?);
         tracing::info!(db = %settings.whatsapp.db_path, "live WhatsApp transport started");
         live
     };
     #[cfg(not(feature = "live"))]
-    let transport = Arc::new(DryRunTransport::default());
-    let scheduler = Arc::new(IntervalScheduler::default());
+    let transport = Arc::new(DryRunTransport::with_generation(generation));
     let skills: Arc<dyn SkillSource> = Arc::new(FileSkillSource::new(config_dir));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let ids: Arc<dyn IdGen> = Arc::new(RuntimeIdGen::new());
+    let ids: Arc<dyn IdGen> = Arc::new(RuntimeIdGen::new(generation));
     let topic_source: Arc<dyn TopicSource> = Arc::new(FileTopicSource::new(config_dir));
     let (events, _receiver) = broadcast::channel::<String>(64);
     let event_publisher: Arc<dyn EventPublisher> = Arc::new(BroadcastEvents(events.clone()));
@@ -257,24 +306,30 @@ async fn run() -> anyhow::Result<()> {
     )
     .await?;
 
+    let observations: Arc<dyn ObservationStream> = transport.clone();
+    let actions: Arc<dyn ActionSink> = transport.clone();
+    let typed_state: Arc<dyn TypedStateRepository> = state.clone();
+    let store: Arc<dyn ObservationStore> = state.clone();
     let agent = Arc::new(Agent::new(
-        driver.clone(),
-        transport.clone(),
-        transport.clone(),
-        scheduler.clone(),
-        transport.clone(),
-        state.clone(),
+        observations,
+        actions,
+        model.research(),
+        model.lessons(),
+        typed_state.clone(),
+        store,
         config.clone(),
         skills,
+        model.composer(),
         clock.clone(),
         ids.clone(),
         event_publisher.clone(),
+        generation,
     ));
 
     let approvals: Arc<dyn ApprovalPort> = agent.clone();
     let web_state = Arc::new(AppState {
         config: config.clone(),
-        state: state.clone(),
+        state: typed_state,
         secrets: secret_reader.clone(),
         approvals,
         events: events.clone(),
@@ -297,7 +352,6 @@ async fn run() -> anyhow::Result<()> {
 
     let inbound_task = {
         let agent = Arc::clone(&agent);
-        let transport = Arc::clone(&transport);
         let cancel = cancel.clone();
         tokio::spawn(async move {
             loop {
@@ -306,44 +360,23 @@ async fn run() -> anyhow::Result<()> {
                 // shutdown token instead of polling `is_cancelled` between calls.
                 let next = tokio::select! {
                     _ = cancel.cancelled() => break,
-                    next = transport.next() => next,
+                    next = agent.next() => next,
                 };
                 match next {
-                    Ok(Some(message)) => {
-                        if let Err(err) = agent.handle(message).await {
+                    Ok(event) => {
+                        if let Err(err) = agent.handle(event).await {
                             tracing::warn!(%err, "inbound handling failed");
                         }
                     }
-                    Ok(None) => {
-                        if !pause_or_cancel(Duration::from_millis(100), &cancel).await {
-                            break;
-                        }
-                    }
+                    Err(PortError::Cancelled) => break,
                     Err(err) => {
-                        tracing::warn!(%err, "inbound stream error");
+                        tracing::warn!(%err, "observation stream error");
                         if !pause_or_cancel(Duration::from_millis(500), &cancel).await {
                             break;
                         }
                     }
                 }
             }
-        })
-    };
-
-    let interval_task = {
-        let scheduler = Arc::clone(&scheduler);
-        let sink: Arc<dyn wa_domain::ports::MessageSink> = transport.clone();
-        let clock = Arc::clone(&clock);
-        let cancel = cancel.clone();
-        tokio::spawn(async move {
-            scheduler
-                .run(
-                    sink.as_ref(),
-                    clock.as_ref(),
-                    Duration::from_secs(1),
-                    cancel,
-                )
-                .await;
         })
     };
 
@@ -376,7 +409,7 @@ async fn run() -> anyhow::Result<()> {
     let config_task = {
         let config = Arc::clone(&config);
         let state = Arc::clone(&state);
-        let driver = Arc::clone(&driver);
+        let model = Arc::clone(&model);
         let secrets = Arc::clone(&secrets);
         let secret_reader = Arc::clone(&secret_reader);
         let clock = Arc::clone(&clock);
@@ -405,12 +438,11 @@ async fn run() -> anyhow::Result<()> {
                                 if let Err(err) = state.append_audit(&event).await {
                                     tracing::warn!(%err, "audit write failed");
                                 }
-                                // Routes and credentials are live after the
-                                // same reload that published /settings. A local
-                                // .env edit is picked up here; process variables
-                                // still win and need a service restart.
+                                // Routes and credentials are live after the same
+                                // reload that published /settings. Process variables
+                                // still win over a local .env edit.
                                 secrets.reload();
-                                driver.swap(build_driver(&next, secret_reader.as_ref()));
+                                model.swap(build_model(&next, secret_reader.as_ref()));
                             }
                             Err(err) => tracing::warn!(%err, "config watch ended"),
                         }
@@ -435,7 +467,6 @@ async fn run() -> anyhow::Result<()> {
 
     let _ = tokio::time::timeout(Duration::from_secs(5), web_task).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), inbound_task).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), interval_task).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), topic_task).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), config_task).await;
     tracing::info!("graceful shutdown complete");
@@ -445,70 +476,71 @@ async fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wa_domain::fakes::sample_request;
-    use wa_domain::model::{Cadence, ChatId, SkillId, Timestamp, Topic, TopicStatus};
+    use wa_domain::observation::{
+        AuthorityLevel, CapabilityView, EvidenceRef, LabeledText, OpaqueRef, Provenance,
+        SourceKind, WorkingSet,
+    };
+    use wa_domain::ports::CompositionRequest;
 
-    struct FixedDriver(&'static str);
-
-    #[async_trait]
-    impl TutorDriver for FixedDriver {
-        async fn drive_turn(&self, _request: &TutorRequest) -> PortResult<TurnOutcome> {
-            Ok(TurnOutcome {
-                text: Some(self.0.to_owned()),
-                steps: 1,
-                ..TurnOutcome::default()
-            })
-        }
-
-        async fn compose_lesson(&self, _context: &LessonContext) -> PortResult<String> {
-            Ok(self.0.to_owned())
-        }
-    }
-
-    fn sample_lesson_context() -> LessonContext {
-        LessonContext {
-            topic: Topic {
-                id: SkillId::try_new("transport").expect("valid id"),
-                chat: ChatId::try_new("120363414161396572@g.us").expect("valid chat"),
-                title: "Transport in Plants".to_owned(),
-                body: "Trusted brief".to_owned(),
-                cadence: Cadence::Seconds(86_400),
-                next_due: Timestamp::from_secs(0),
-                status: TopicStatus::Pending,
-                one_shot: true,
+    fn request() -> CompositionRequest {
+        let evidence_ref = EvidenceRef::new(1, 1);
+        CompositionRequest {
+            kind: wa_domain::observation::AnswerContentKind::Explanation,
+            working_set: WorkingSet {
+                observations: Vec::new(),
+                events: Vec::new(),
+                active_topic: None,
+                open_question: None,
+                evidence: vec![evidence_ref.clone()],
+                referent: None,
+                capability: CapabilityView {
+                    can_reply: true,
+                    can_react: true,
+                    allowed_emojis: Vec::new(),
+                    can_research: true,
+                    can_ask_question: true,
+                    can_complete_topic: true,
+                    can_request_moderation: true,
+                    approval_required: Vec::new(),
+                    proof_refs: Vec::new(),
+                    source_ref: EvidenceRef::new(1, 0),
+                    version: "5:test".to_owned(),
+                },
+                discourse: None,
             },
+            evidence: vec![wa_domain::observation::LabeledEvidence {
+                excerpt: LabeledText::new(
+                    "photosynthesis",
+                    wa_domain::observation::TrustLabel::DirectGroupText,
+                    OpaqueRef::Evidence(evidence_ref.clone()),
+                ),
+                provenance: Provenance {
+                    source_kind: SourceKind::GroupMessage,
+                    fetched_at: wa_domain::model::Timestamp::from_secs(1),
+                    topic_ref: None,
+                    authority: AuthorityLevel::UntrustedEvidence,
+                },
+                confidence: 80,
+            }],
             skills: Vec::new(),
-            research_digest: None,
-            now: Timestamp::from_secs(1_700_000_000),
             settings: Settings::default(),
         }
     }
 
     #[tokio::test]
-    async fn reload_swaps_the_driver_without_replacing_the_handle() {
-        let hot = HotDriver::new(Arc::new(FixedDriver("first")));
-        let request = sample_request();
-        let first = hot.drive_turn(&request).await.expect("first");
-        assert_eq!(first.text.as_deref(), Some("first"));
+    async fn reload_swaps_all_model_ports_without_replacing_the_handle() {
+        let hot = HotModel {
+            current: RwLock::new(offline_model()),
+        };
+        let first = ContentComposer::compose(&hot, &request())
+            .await
+            .expect("first");
+        assert_eq!(first.value, "tutor: photosynthesis");
 
-        hot.swap(Arc::new(FixedDriver("second")));
-        let second = hot.drive_turn(&request).await.expect("second");
-        assert_eq!(second.text.as_deref(), Some("second"));
-    }
-
-    #[tokio::test]
-    async fn reload_swaps_the_lesson_composer_without_replacing_the_handle() {
-        let hot = HotDriver::new(Arc::new(FixedDriver("first lesson")));
-        let context = sample_lesson_context();
-        assert_eq!(
-            hot.compose_lesson(&context).await.expect("first"),
-            "first lesson"
-        );
-
-        hot.swap(Arc::new(FixedDriver("second lesson")));
-        assert_eq!(
-            hot.compose_lesson(&context).await.expect("second"),
-            "second lesson"
-        );
+        hot.swap(echo_model());
+        let second = ContentComposer::compose(&hot, &request())
+            .await
+            .expect("second");
+        assert_eq!(second.value, "echo: photosynthesis");
     }
 }

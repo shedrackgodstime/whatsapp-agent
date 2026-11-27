@@ -9,8 +9,21 @@ use sha2::{Digest, Sha256};
 
 use super::{ActionKind, CapabilityView, Emoji, EvidenceRef};
 use crate::config::Settings;
-use crate::model::{REACTION_EMOJI_ALLOWLIST, tool_catalog};
+use crate::model::REACTION_EMOJI_ALLOWLIST;
 use crate::policy::reply_requires_approval;
+
+/// The typed tool surface whose flags make up the capability revision. The
+/// descriptions live with the parser in `super::control`; only these stable ids
+/// are part of the registry digest.
+const CAPABILITY_TOOL_IDS: [&str; 7] = [
+    "web_search",
+    "fetch_url",
+    "reply_to_message",
+    "react_to_message",
+    "ask_question",
+    "mark_topic_complete",
+    "request_moderation",
+];
 
 /// Typed registry shared by perception, the capability answer, and validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,10 +90,10 @@ impl CapabilityRegistry {
 }
 
 fn registry_revision(settings: &Settings) -> String {
-    let mut tools: Vec<Value> = tool_catalog()
-        .into_iter()
-        .map(|entry| {
-            let flags = match entry.name.as_str() {
+    let mut tools: Vec<Value> = CAPABILITY_TOOL_IDS
+        .iter()
+        .map(|tool_id| {
+            let flags = match *tool_id {
                 "web_search" | "fetch_url" => json!({"research": true, "evidence_only": true}),
                 "reply_to_message" => {
                     json!({"reply": true, "approval": reply_requires_approval(settings)})
@@ -94,7 +107,7 @@ fn registry_revision(settings: &Settings) -> String {
                 _ => json!({"unknown_tool": false}),
             };
             json!({
-                "tool_id": entry.name,
+                "tool_id": tool_id,
                 "schema_version": settings.schema_version,
                 "capability_flags": flags,
             })
@@ -131,7 +144,7 @@ mod tests {
         let right = CapabilityRegistry::new(&settings, 1);
         assert_eq!(left.revision(), right.revision());
         assert_eq!(left.version(), right.version());
-        assert!(left.version().starts_with("4:"));
+        assert!(left.version().starts_with("5:"));
     }
 
     #[test]

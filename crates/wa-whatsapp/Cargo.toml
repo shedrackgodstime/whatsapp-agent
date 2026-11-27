@@ -28,8 +28,8 @@ tokio-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-wa-contracts.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [lints]

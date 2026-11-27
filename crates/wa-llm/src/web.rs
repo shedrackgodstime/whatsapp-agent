@@ -32,8 +32,8 @@ pub trait ToolExecutor: Send + Sync {
     async fn fetch(&self, url: &str) -> Result<String, String>;
 }
 
-/// No network. Used by `RigReasoner::new` and by tests that only exercise the
-/// decision parser.
+/// No network. Used by `RigModelAdapter::new` and by tests that only exercise
+/// the typed ports.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DisabledTools;
 

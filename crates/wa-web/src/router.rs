@@ -15,16 +15,19 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::broadcast;
 use wa_domain::model::{AuditEvent, ChatId, Topic};
+use wa_domain::observation::{ApprovalFingerprint, ApprovalRef};
 use wa_domain::policy::is_chat_allowed;
-use wa_domain::ports::{ApprovalPort, Clock, ConfigProvider, IdGen, SecretReader, StateRepository};
+use wa_domain::ports::{
+    ApprovalPort, Clock, ConfigProvider, IdGen, SecretReader, TypedStateRepository,
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<dyn ConfigProvider>,
-    pub state: Arc<dyn StateRepository>,
+    pub state: Arc<dyn TypedStateRepository>,
     pub secrets: Arc<dyn SecretReader>,
     pub approvals: Arc<dyn ApprovalPort>,
     pub events: broadcast::Sender<String>,
@@ -125,6 +128,13 @@ async fn require_admin(
 
 fn error_response(status: StatusCode, error: String) -> Response {
     (status, Json(ErrorBody { error })).into_response()
+}
+
+/// Decode an opaque ref from the existing transparent serde wire form. A malformed
+/// ref is rejected here; the HTTP adapter never invents or maps an identity.
+fn parse_opaque<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
+    let quoted = serde_json::to_string(raw).map_err(|err| err.to_string())?;
+    serde_json::from_str(&quoted).map_err(|err| format!("invalid opaque ref: {err}"))
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -260,8 +270,15 @@ async fn approve(
     Path(id): Path<String>,
     Json(body): Json<FingerprintBody>,
 ) -> Response {
-    match state.approvals.approve(&id, &body.fingerprint).await {
-        Ok(()) => Json(serde_json::json!({ "approved": id })).into_response(),
+    let (reference, fingerprint): (ApprovalRef, ApprovalFingerprint) =
+        match (parse_opaque(&id), parse_opaque(&body.fingerprint)) {
+            (Ok(reference), Ok(fingerprint)) => (reference, fingerprint),
+            (Err(err), _) | (_, Err(err)) => {
+                return error_response(StatusCode::BAD_REQUEST, err);
+            }
+        };
+    match state.approvals.approve(&reference, &fingerprint).await {
+        Ok(()) => Json(serde_json::json!({ "approved": reference.as_str() })).into_response(),
         Err(err) => error_response(StatusCode::BAD_REQUEST, err.to_string()),
     }
 }
@@ -271,8 +288,15 @@ async fn deny(
     Path(id): Path<String>,
     Json(body): Json<FingerprintBody>,
 ) -> Response {
-    match state.approvals.deny(&id, &body.fingerprint).await {
-        Ok(()) => Json(serde_json::json!({ "denied": id })).into_response(),
+    let (reference, fingerprint): (ApprovalRef, ApprovalFingerprint) =
+        match (parse_opaque(&id), parse_opaque(&body.fingerprint)) {
+            (Ok(reference), Ok(fingerprint)) => (reference, fingerprint),
+            (Err(err), _) | (_, Err(err)) => {
+                return error_response(StatusCode::BAD_REQUEST, err);
+            }
+        };
+    match state.approvals.deny(&reference, &fingerprint).await {
+        Ok(()) => Json(serde_json::json!({ "denied": reference.as_str() })).into_response(),
         Err(err) => error_response(StatusCode::BAD_REQUEST, err.to_string()),
     }
 }
@@ -283,10 +307,12 @@ mod tests {
     use async_trait::async_trait;
     use tower::ServiceExt;
     use wa_domain::fakes::{FixedClock, FixedConfig, FixedSecrets, InMemoryState, SequentialIdGen};
-    use wa_domain::model::{
-        ApprovalRequest, AuditEvent, ChatId, Inbound, MessageId, SessionEvent, SkillId, Timestamp,
-        Topic, TopicStatus, TutorSession,
+    use wa_domain::model::{AuditEvent, ChatId, MessageId, SkillId, Timestamp, Topic, TopicStatus};
+    use wa_domain::observation::{
+        Approval, ApprovalFingerprint, ApprovalRef, EvidenceRecord, EvidenceRef, TopicRef,
+        TypedSessionEvent,
     };
+    use wa_domain::ports::ObservedEvent;
     use wa_domain::{PortError, PortResult};
 
     #[derive(Default)]
@@ -297,77 +323,77 @@ mod tests {
     struct BrokenState(InMemoryState);
 
     #[async_trait]
-    impl StateRepository for BrokenState {
+    impl TypedStateRepository for BrokenState {
         async fn ping(&self) -> PortResult<()> {
             Err(PortError::Backend("state storage offline".to_owned()))
         }
 
         async fn is_duplicate(&self, id: &MessageId) -> PortResult<bool> {
-            self.0.is_duplicate(id).await
+            TypedStateRepository::is_duplicate(&self.0, id).await
         }
 
-        async fn mark_seen(&self, inbound: &Inbound) -> PortResult<()> {
-            self.0.mark_seen(inbound).await
+        async fn mark_seen(&self, event: &ObservedEvent) -> PortResult<()> {
+            TypedStateRepository::mark_seen(&self.0, event).await
         }
 
-        async fn append_turn(
+        async fn append_typed_events(
             &self,
             chat: &ChatId,
-            turn: &wa_domain::model::ConversationTurn,
+            events: &[TypedSessionEvent],
         ) -> PortResult<()> {
-            self.0.append_turn(chat, turn).await
+            TypedStateRepository::append_typed_events(&self.0, chat, events).await
         }
 
-        async fn recent_turns(
+        async fn typed_events(
             &self,
             chat: &ChatId,
             limit: usize,
-        ) -> PortResult<Vec<wa_domain::model::ConversationTurn>> {
-            self.0.recent_turns(chat, limit).await
+        ) -> PortResult<Vec<TypedSessionEvent>> {
+            TypedStateRepository::typed_events(&self.0, chat, limit).await
         }
 
-        async fn load_session(&self, chat: &ChatId) -> PortResult<Option<TutorSession>> {
-            self.0.load_session(chat).await
-        }
-
-        async fn save_session(&self, session: &TutorSession) -> PortResult<()> {
-            self.0.save_session(session).await
-        }
-
-        async fn append_session_events(
+        async fn append_evidence(
             &self,
             chat: &ChatId,
-            events: &[SessionEvent],
+            records: &[EvidenceRecord],
         ) -> PortResult<()> {
-            self.0.append_session_events(chat, events).await
+            TypedStateRepository::append_evidence(&self.0, chat, records).await
         }
 
-        async fn session_events(
+        async fn evidence(
             &self,
             chat: &ChatId,
-            limit: usize,
-        ) -> PortResult<Vec<SessionEvent>> {
-            self.0.session_events(chat, limit).await
+            refs: &[EvidenceRef],
+        ) -> PortResult<Vec<EvidenceRecord>> {
+            TypedStateRepository::evidence(&self.0, chat, refs).await
         }
 
-        async fn trim_session_events(&self, chat: &ChatId, keep: usize) -> PortResult<()> {
-            self.0.trim_session_events(chat, keep).await
+        async fn last_fresh_line(&self, chat: &ChatId) -> PortResult<Option<Timestamp>> {
+            TypedStateRepository::last_fresh_line(&self.0, chat).await
+        }
+
+        async fn record_fresh_line(&self, chat: &ChatId, at: Timestamp) -> PortResult<()> {
+            TypedStateRepository::record_fresh_line(&self.0, chat, at).await
+        }
+
+        async fn topic_by_ref(&self, topic_ref: &TopicRef) -> PortResult<Option<Topic>> {
+            TypedStateRepository::topic_by_ref(&self.0, topic_ref).await
         }
 
         async fn load_topics(&self, chat: &ChatId) -> PortResult<Vec<Topic>> {
-            self.0.load_topics(chat).await
+            TypedStateRepository::load_topics(&self.0, chat).await
         }
 
         async fn list_topics(&self, limit: usize) -> PortResult<Vec<Topic>> {
-            self.0.list_topics(limit).await
+            TypedStateRepository::list_topics(&self.0, limit).await
         }
 
         async fn save_topic(&self, topic: &Topic) -> PortResult<()> {
-            self.0.save_topic(topic).await
+            TypedStateRepository::save_topic(&self.0, topic).await
         }
 
         async fn list_due_topics(&self, now: Timestamp, limit: usize) -> PortResult<Vec<Topic>> {
-            self.0.list_due_topics(now, limit).await
+            TypedStateRepository::list_due_topics(&self.0, now, limit).await
         }
 
         async fn advance_topic(
@@ -376,57 +402,65 @@ mod tests {
             next_due: Timestamp,
             status: TopicStatus,
         ) -> PortResult<()> {
-            self.0.advance_topic(id, next_due, status).await
+            TypedStateRepository::advance_topic(&self.0, id, next_due, status).await
         }
 
         async fn append_audit(&self, event: &AuditEvent) -> PortResult<()> {
-            self.0.append_audit(event).await
+            TypedStateRepository::append_audit(&self.0, event).await
         }
 
         async fn list_audit(&self, limit: usize) -> PortResult<Vec<AuditEvent>> {
-            self.0.list_audit(limit).await
+            TypedStateRepository::list_audit(&self.0, limit).await
         }
 
-        async fn save_approval(&self, approval: &ApprovalRequest) -> PortResult<()> {
-            self.0.save_approval(approval).await
+        async fn save_approval(&self, approval: &Approval) -> PortResult<()> {
+            TypedStateRepository::save_approval(&self.0, approval).await
         }
 
-        async fn load_approval(&self, id: &str) -> PortResult<Option<ApprovalRequest>> {
-            self.0.load_approval(id).await
+        async fn approval(&self, approval_ref: &ApprovalRef) -> PortResult<Option<Approval>> {
+            TypedStateRepository::approval(&self.0, approval_ref).await
         }
 
-        async fn list_approvals(&self) -> PortResult<Vec<ApprovalRequest>> {
-            self.0.list_approvals().await
+        async fn list_approvals(&self) -> PortResult<Vec<Approval>> {
+            TypedStateRepository::list_approvals(&self.0).await
         }
 
         async fn consume_approval(
             &self,
-            id: &str,
-            fingerprint: &str,
-        ) -> PortResult<Option<ApprovalRequest>> {
-            self.0.consume_approval(id, fingerprint).await
+            approval_ref: &ApprovalRef,
+            fingerprint: &ApprovalFingerprint,
+        ) -> PortResult<Option<Approval>> {
+            TypedStateRepository::consume_approval(&self.0, approval_ref, fingerprint).await
         }
 
         async fn deny_approval(
             &self,
-            id: &str,
-            fingerprint: &str,
-        ) -> PortResult<Option<ApprovalRequest>> {
-            self.0.deny_approval(id, fingerprint).await
+            approval_ref: &ApprovalRef,
+            fingerprint: &ApprovalFingerprint,
+        ) -> PortResult<Option<Approval>> {
+            TypedStateRepository::deny_approval(&self.0, approval_ref, fingerprint).await
         }
     }
 
     #[async_trait]
     impl ApprovalPort for StubApprovals {
-        async fn pending(&self) -> PortResult<Vec<ApprovalRequest>> {
+        async fn pending(&self) -> PortResult<Vec<Approval>> {
             Ok(Vec::new())
         }
 
-        async fn approve(&self, _id: &str, _fingerprint: &str) -> PortResult<()> {
+        async fn approve(
+            &self,
+            _approval_ref: &ApprovalRef,
+            _fingerprint: &ApprovalFingerprint,
+        ) -> PortResult<()> {
             Ok(())
         }
 
-        async fn deny(&self, _id: &str, _fingerprint: &str) -> PortResult<()> {
+        async fn deny(
+            &self,
+            _approval_ref: &ApprovalRef,
+            _fingerprint: &ApprovalFingerprint,
+        ) -> PortResult<()> {
             Ok(())
         }
     }

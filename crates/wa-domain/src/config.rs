@@ -4,51 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::TaskKind;
+/// Schema v5 is the clean cutover: one typed path and one trusted kill switch
+/// replace the retired flags (ADR-0036).
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
-/// Bumped to 4 when the typed redesign phase flags landed.
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
-
-/// One rollout gate per redesign phase (ADR-0033, ADR-0034).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RedesignPhase {
-    #[default]
-    Legacy,
-    Shadow,
-    Active,
-}
-
-impl RedesignPhase {
-    pub fn is_active(self) -> bool {
-        matches!(self, Self::Active)
-    }
-
-    pub fn is_legacy(self) -> bool {
-        matches!(self, Self::Legacy)
-    }
-}
-
-/// Side-effect-free phase flags plus the bounded bare-ping perception grammar.
-/// These are local config / authenticated admin values only; WhatsApp text can
-/// never change them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RedesignSettings {
-    #[serde(default)]
-    pub observation: RedesignPhase,
-    #[serde(default)]
-    pub memory: RedesignPhase,
-    #[serde(default)]
-    pub actions: RedesignPhase,
-    #[serde(default)]
-    pub driver: RedesignPhase,
-    #[serde(default)]
-    pub trace: RedesignPhase,
-    #[serde(default = "default_fresh_line_window_secs")]
-    pub presence_fresh_line_window_secs: u32,
-    #[serde(default = "default_presence_confidence_threshold")]
-    pub presence_ping_confidence_threshold: u8,
+fn default_tutor_enabled() -> bool {
+    true
 }
 
 fn default_fresh_line_window_secs() -> u32 {
@@ -57,60 +18,6 @@ fn default_fresh_line_window_secs() -> u32 {
 
 fn default_presence_confidence_threshold() -> u8 {
     80
-}
-
-impl Default for RedesignSettings {
-    fn default() -> Self {
-        Self {
-            observation: RedesignPhase::Legacy,
-            memory: RedesignPhase::Legacy,
-            actions: RedesignPhase::Legacy,
-            driver: RedesignPhase::Legacy,
-            trace: RedesignPhase::Legacy,
-            presence_fresh_line_window_secs: default_fresh_line_window_secs(),
-            presence_ping_confidence_threshold: default_presence_confidence_threshold(),
-        }
-    }
-}
-
-impl RedesignSettings {
-    /// Phases in dependency order. Earlier entries are foundations for later ones.
-    pub fn phases(&self) -> [RedesignPhase; 5] {
-        [
-            self.observation,
-            self.memory,
-            self.actions,
-            self.driver,
-            self.trace,
-        ]
-    }
-
-    /// `active` requires all earlier phases `active`; `shadow` has no side
-    /// effect and may run ahead. See ADR-0034.
-    pub fn validate(&self) -> Result<(), crate::error::DomainError> {
-        if self.presence_fresh_line_window_secs == 0 {
-            return Err(crate::error::DomainError::InvalidConfig(
-                "redesign.presence_fresh_line_window_secs must be greater than zero".to_owned(),
-            ));
-        }
-        if self.presence_ping_confidence_threshold > 100 {
-            return Err(crate::error::DomainError::InvalidConfig(
-                "redesign.presence_ping_confidence_threshold must be 0..=100".to_owned(),
-            ));
-        }
-        for (index, phase) in self.phases().into_iter().enumerate() {
-            if phase.is_active()
-                && self.phases()[..index]
-                    .iter()
-                    .any(|earlier| !earlier.is_active())
-            {
-                return Err(crate::error::DomainError::InvalidConfig(format!(
-                    "redesign phase {index} is active but an earlier phase is not"
-                )));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// How a provider's completion endpoint speaks. Only OpenAI-compatible chat is
@@ -136,10 +43,11 @@ pub struct ProviderConfig {
     pub base_url: Option<String>,
 }
 
+/// An ordered model candidate. The first route is primary; fallbacks are tried
+/// in configured order. No route is selected by chat text (ADR-0041).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelRoute {
-    pub task: TaskKind,
     pub model: String,
     #[serde(default)]
     pub fallback: Vec<String>,
@@ -149,7 +57,6 @@ pub struct ModelRoute {
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     pub max_messages_per_minute: u32,
-    pub max_tool_calls_per_turn: u8,
     #[serde(default)]
     pub require_approval: Vec<String>,
 }
@@ -158,7 +65,6 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_messages_per_minute: 20,
-            max_tool_calls_per_turn: 4,
             require_approval: vec![
                 "revoke_message".into(),
                 "remove_participants".into(),
@@ -263,10 +169,14 @@ pub struct Settings {
     pub admin: AdminSettings,
     #[serde(default)]
     pub whatsapp: WhatsAppSettings,
-    /// Typed redesign gates. Defaults to all legacy so adding the field does
-    /// not change live behavior.
-    #[serde(default)]
-    pub redesign: RedesignSettings,
+    /// The only trusted kill switch. False denies outbound side effects; it
+    /// has no fallback path. WhatsApp chat cannot change this value.
+    #[serde(default = "default_tutor_enabled")]
+    pub tutor_enabled: bool,
+    #[serde(default = "default_fresh_line_window_secs")]
+    pub presence_fresh_line_window_secs: u32,
+    #[serde(default = "default_presence_confidence_threshold")]
+    pub presence_ping_confidence_threshold: u8,
 }
 
 impl Default for Settings {
@@ -281,7 +191,9 @@ impl Default for Settings {
             limits: Limits::default(),
             admin: AdminSettings::default(),
             whatsapp: WhatsAppSettings::default(),
-            redesign: RedesignSettings::default(),
+            tutor_enabled: default_tutor_enabled(),
+            presence_fresh_line_window_secs: default_fresh_line_window_secs(),
+            presence_ping_confidence_threshold: default_presence_confidence_threshold(),
         }
     }
 }
@@ -300,6 +212,15 @@ impl Settings {
             if sender.trim().is_empty() || sender.chars().any(char::is_whitespace) {
                 return Err(crate::error::DomainError::InvalidConfig(
                     "control_senders entries must not be empty or contain whitespace".to_owned(),
+                ));
+            }
+        }
+        for route in &self.routes {
+            if route.model.trim().is_empty()
+                || route.fallback.iter().any(|model| model.trim().is_empty())
+            {
+                return Err(crate::error::DomainError::InvalidConfig(
+                    "route model and fallback entries must not be empty".to_owned(),
                 ));
             }
         }
@@ -331,7 +252,16 @@ impl Settings {
                 "whatsapp timing settings must be greater than zero".to_owned(),
             ));
         }
-        self.redesign.validate()?;
+        if self.presence_fresh_line_window_secs == 0 {
+            return Err(crate::error::DomainError::InvalidConfig(
+                "presence_fresh_line_window_secs must be greater than zero".to_owned(),
+            ));
+        }
+        if self.presence_ping_confidence_threshold > 100 {
+            return Err(crate::error::DomainError::InvalidConfig(
+                "presence_ping_confidence_threshold must be 0..=100".to_owned(),
+            ));
+        }
         Ok(())
     }
 }
@@ -341,48 +271,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_all_legacy() {
-        let redesign = RedesignSettings::default();
-        assert!(redesign.phases().iter().all(|phase| phase.is_legacy()));
-        redesign.validate().expect("legacy defaults are valid");
-    }
-
-    #[test]
-    fn shadow_may_run_ahead_of_earlier_phases() {
-        let redesign = RedesignSettings {
-            driver: RedesignPhase::Shadow,
-            trace: RedesignPhase::Shadow,
-            ..Default::default()
-        };
-        redesign
-            .validate()
-            .expect("shadow is side-effect free and may run ahead");
-    }
-
-    #[test]
-    fn active_requires_all_earlier_phases_active() {
-        let mut redesign = RedesignSettings {
-            memory: RedesignPhase::Active,
-            ..Default::default()
-        };
-        assert!(redesign.validate().is_err());
-
-        redesign.observation = RedesignPhase::Active;
-        redesign
-            .validate()
-            .expect("observation then memory active is valid");
+    fn defaults_enable_the_one_typed_path() {
+        let settings = Settings::default();
+        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(settings.tutor_enabled);
+        settings.validate().expect("v5 defaults are valid");
     }
 
     #[test]
     fn presence_config_is_bounded() {
-        let mut redesign = RedesignSettings {
+        let high_threshold = Settings {
             presence_ping_confidence_threshold: 101,
-            ..Default::default()
+            ..Settings::default()
         };
-        assert!(redesign.validate().is_err());
+        assert!(high_threshold.validate().is_err());
 
-        redesign.presence_ping_confidence_threshold = 80;
-        redesign.presence_fresh_line_window_secs = 0;
-        assert!(redesign.validate().is_err());
+        let zero_window = Settings {
+            presence_ping_confidence_threshold: 80,
+            presence_fresh_line_window_secs: 0,
+            ..Settings::default()
+        };
+        assert!(zero_window.validate().is_err());
+    }
+
+    #[test]
+    fn schema_v5_rejects_unknown_tables() {
+        let value = serde_json::json!({
+            "schema_version": 5,
+            "default_model": "echo",
+            "tutor_enabled": true,
+            "unknown_table": { "mode": "enabled" }
+        });
+        let parsed: Result<Settings, _> = serde_json::from_value(value);
+        assert!(parsed.is_err(), "unknown table must be rejected");
     }
 }
