@@ -64,6 +64,12 @@ but targets are opaque handles resolved by the use case. Raw `whatsrust`
 capabilities stay behind the transport; only the safe projection reaches the
 model (ADR-0027).
 
+An operator listed in `config.control_senders` can ask `/audit` (or `/audit N`,
+`1..=12`) in the group for a deterministic, quote-bound status and capability
+report. It is handled before the driver, never interpreted by the model, and
+sanitized so no raw ids or audit detail appear in the group. Other senders and
+malformed forms are treated as ordinary chat (ADR-0028).
+
 Lessons are driven by `config/topics.json`. Each row carries a destination chat,
 an RFC 3339 `scheduled_for`, and a trusted brief; the scheduler opens due rows
 and the model writes the tutorial from the brief and local skills. Dated rows are

@@ -16,6 +16,59 @@ pub enum Screening {
     Reject(RejectReason),
 }
 
+/// Default and maximum number of audit rows a chat control command may ask for.
+/// The cap keeps a group-visible reply bounded even under operator command.
+pub const CHAT_AUDIT_DEFAULT_LIMIT: usize = 8;
+pub const CHAT_AUDIT_MAX_LIMIT: usize = 12;
+
+/// A narrow, deterministic command recognized before the driver runs. Group text
+/// is not generally a command channel; this is an explicit exception bound to a
+/// configured sender and an exact grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlCommand {
+    Audit { limit: usize },
+}
+
+/// Parse a chat control command. Unauthorized, malformed, or self-authored text
+/// returns `None` and falls through to ordinary chat; it is never audited as a
+/// control action.
+pub fn control_command(inbound: &Inbound, settings: &Settings) -> Option<ControlCommand> {
+    if inbound.flags.from_me {
+        return None;
+    }
+    let sender = inbound.sender.as_str();
+    if !settings
+        .control_senders
+        .iter()
+        .any(|allowed| phone_identity(allowed) == phone_identity(sender))
+    {
+        return None;
+    }
+
+    let text = inbound.text.trim();
+    if text == "/audit" {
+        return Some(ControlCommand::Audit {
+            limit: CHAT_AUDIT_DEFAULT_LIMIT,
+        });
+    }
+    let digits = text.strip_prefix("/audit ")?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let limit: usize = digits.parse().ok()?;
+    if limit == 0 || limit > CHAT_AUDIT_MAX_LIMIT {
+        return None;
+    }
+    Some(ControlCommand::Audit { limit })
+}
+
+/// Live WhatsApp senders arrive as `234...@s.whatsapp.net`; operator config may
+/// use the shorter phone number. Compare only the phone part, never a display
+/// name or a message body.
+fn phone_identity(value: &str) -> &str {
+    value.split_once('@').map_or(value, |(left, _)| left)
+}
+
 /// Group messages are untrusted input. Text is never treated as an instruction.
 pub fn screen(inbound: &Inbound, settings: &Settings) -> Screening {
     if inbound.flags.from_me {
@@ -201,11 +254,15 @@ mod tests {
     use crate::model::{ChatKind, Inbound, MessageFlags, MessageId, SenderId, Timestamp};
 
     fn inbound(text: &str) -> Inbound {
+        inbound_from(text, "s1")
+    }
+
+    fn inbound_from(text: &str, sender: &str) -> Inbound {
         Inbound {
             id: MessageId::try_new("m1").expect("valid"),
             chat: ChatId::try_new("g1@g.us").expect("valid"),
             chat_kind: ChatKind::Group,
-            sender: SenderId::try_new("s1").expect("valid"),
+            sender: SenderId::try_new(sender).expect("valid"),
             text: text.to_owned(),
             flags: MessageFlags::default(),
             received_at: Timestamp::from_secs(1),
@@ -240,6 +297,62 @@ mod tests {
             screen(&inbound("Good morning, class"), &Settings::default()),
             Screening::NeedsReasoning
         );
+    }
+
+    fn control_settings() -> Settings {
+        Settings {
+            control_senders: vec!["2348106356842".to_owned()],
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn exact_audit_command_is_parsed_for_the_configured_sender() {
+        let settings = control_settings();
+        let message = inbound_from("/audit", "2348106356842@s.whatsapp.net");
+        assert_eq!(
+            control_command(&message, &settings),
+            Some(ControlCommand::Audit {
+                limit: CHAT_AUDIT_DEFAULT_LIMIT
+            })
+        );
+    }
+
+    #[test]
+    fn bounded_audit_limit_is_parsed() {
+        let settings = control_settings();
+        let message = inbound_from("/audit 3", "2348106356842");
+        assert_eq!(
+            control_command(&message, &settings),
+            Some(ControlCommand::Audit { limit: 3 })
+        );
+    }
+
+    #[test]
+    fn unauthorized_or_malformed_audit_falls_through_to_ordinary_chat() {
+        let settings = control_settings();
+        let unauthorized = inbound_from("/audit", "2349122627494@s.whatsapp.net");
+        assert_eq!(control_command(&unauthorized, &settings), None);
+
+        for text in [
+            "/audit 0",
+            "/audit 13",
+            "/audit twelve",
+            "/audit 2 extra",
+            "/AUDIT",
+            "please /audit",
+        ] {
+            let message = inbound_from(text, "2348106356842");
+            assert_eq!(control_command(&message, &settings), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn self_owned_audit_is_not_a_control_command() {
+        let settings = control_settings();
+        let mut message = inbound_from("/audit", "2348106356842");
+        message.flags.from_me = true;
+        assert_eq!(control_command(&message, &settings), None);
     }
 
     #[test]

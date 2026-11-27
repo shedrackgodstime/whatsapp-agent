@@ -27,15 +27,26 @@ fn inbound(text: &str) -> Inbound {
 }
 
 fn inbound_with_id(text: &str, id: &str) -> Inbound {
+    inbound_from(text, id, "sender")
+}
+
+fn inbound_from(text: &str, id: &str, sender: &str) -> Inbound {
     Inbound {
         id: MessageId::try_new(id).expect("valid"),
         chat: ChatId::try_new(CHAT).expect("valid"),
         chat_kind: wa_domain::model::ChatKind::Group,
-        sender: wa_domain::model::SenderId::try_new("sender").expect("valid"),
+        sender: wa_domain::model::SenderId::try_new(sender).expect("valid"),
         text: text.to_owned(),
         flags: MessageFlags::default(),
         received_at: Timestamp::from_secs(1_700_000_000),
         reply_to: None,
+    }
+}
+
+fn control_settings() -> Settings {
+    Settings {
+        control_senders: vec!["2348106356842".to_owned()],
+        ..Settings::default()
     }
 }
 
@@ -785,6 +796,124 @@ async fn duplicate_redelivery_does_not_spend_rate_budget() {
         .await
         .expect("second");
     assert_eq!(transport.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn authorized_chat_audit_is_deterministic_quote_bound_and_sanitized() {
+    let (agent, transport, state) = agent_with_settings(
+        ScriptedDriver::reply("driver must not run"),
+        control_settings(),
+    );
+    let chat = ChatId::try_new(CHAT).expect("valid");
+    state
+        .append_audit(&AuditEvent {
+            id: "id-secret".to_owned(),
+            at: Timestamp::from_secs(1_700_000_000),
+            chat: Some(chat.clone()),
+            kind: "send".to_owned(),
+            detail: "job=secret-job".to_owned(),
+        })
+        .await
+        .expect("seed audit");
+
+    agent
+        .handle(inbound_from(
+            "/audit",
+            "audit-message",
+            "2348106356842@s.whatsapp.net",
+        ))
+        .await
+        .expect("audit");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    let report = &sent[0].text;
+    assert!(report.starts_with("AUDIT — deterministic status"));
+    assert!(report.contains("Capabilities:"));
+    assert!(report.contains("Try saying:"));
+    assert!(report.contains("react 👍 to my last message"));
+    assert!(report.chars().count() < 4000);
+    assert!(!report.contains("secret-job"));
+    assert!(!report.contains("id-secret"));
+    assert!(!report.contains(CHAT));
+    assert!(!report.contains("2348106356842"));
+
+    let target = sent[0].reply_to.as_ref().expect("quote bound to inbound");
+    assert_eq!(target.message.as_str(), "audit-message");
+    assert_eq!(target.sender.as_str(), "2348106356842@s.whatsapp.net");
+
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| { event.kind == "control.audit" && event.detail.contains("limit=8") })
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .all(|event| event.kind != "turn.driven"),
+        "control command must not invoke the driver"
+    );
+
+    let events = state
+        .session_events(&chat, 32)
+        .await
+        .expect("session events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == SessionEventKind::StudentMessage)
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == SessionEventKind::TutorMessage)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unauthorized_chat_audit_falls_through_to_ordinary_chat() {
+    let (agent, transport, state) = agent_with_settings(
+        ScriptedDriver::reply("ordinary driver answer"),
+        control_settings(),
+    );
+    agent
+        .handle(inbound_from("/audit", "m1", "2349122627494@s.whatsapp.net"))
+        .await
+        .expect("ordinary chat");
+
+    assert_eq!(transport.sent()[0].text, "ordinary driver answer");
+    assert!(
+        state
+            .audit()
+            .iter()
+            .all(|event| event.kind != "control.audit")
+    );
+}
+
+#[tokio::test]
+async fn malformed_chat_audit_falls_through_to_ordinary_chat() {
+    let (agent, transport, state) = agent_with_settings(
+        ScriptedDriver::reply("ordinary driver answer"),
+        control_settings(),
+    );
+    agent
+        .handle(inbound_from("/audit 99", "m1", "2348106356842"))
+        .await
+        .expect("ordinary chat");
+
+    assert_eq!(transport.sent()[0].text, "ordinary driver answer");
+    assert!(
+        state
+            .audit()
+            .iter()
+            .all(|event| event.kind != "control.audit")
+    );
 }
 
 #[tokio::test]

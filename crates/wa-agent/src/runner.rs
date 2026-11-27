@@ -5,7 +5,7 @@
 //! to verified inbound state. There are no phases, classifiers, or extracted
 //! question cursors here.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -20,8 +20,8 @@ use wa_domain::model::{
     Speaker, TargetHandle, Topic, TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
 use wa_domain::policy::{
-    Screening, approval_fingerprint, bind_risky_action, is_chat_allowed, question_fingerprint,
-    questions_are_similar, reply_requires_approval, screen,
+    ControlCommand, Screening, approval_fingerprint, bind_risky_action, control_command,
+    is_chat_allowed, question_fingerprint, questions_are_similar, reply_requires_approval, screen,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
@@ -41,6 +41,8 @@ const COMPACTION_KEEP: usize = 8;
 const MAX_REPLY_CHARS: usize = 4000;
 const MAX_LESSON_CHARS: usize = 4000;
 const MAX_SUMMARY_CHARS: usize = 2000;
+/// Topic titles are trusted local data, but a group-visible audit line is bounded.
+const AUDIT_LABEL_CHARS: usize = 80;
 
 pub struct Agent {
     driver: Arc<dyn TutorDriver>,
@@ -202,6 +204,15 @@ impl Agent {
             }
         }
 
+        // A configured sender may ask for a deterministic, sanitized audit. This
+        // is the only group text treated as a command, and it never reaches the
+        // driver. Unauthorized or malformed forms simply continue below.
+        if let Some(command) = control_command(&inbound, &settings) {
+            return self
+                .handle_control(&inbound, command, topic.as_ref(), &session)
+                .await;
+        }
+
         let prior_question = session.open_question.clone();
         let mut pre_events = Vec::new();
         if prior_question.is_some() {
@@ -336,6 +347,54 @@ impl Agent {
             .await?;
         session.updated_at = self.clock.now();
         self.state.save_session(&session).await?;
+        Ok(())
+    }
+
+    /// Deterministic chat control path. The model never sees the command and
+    /// cannot add, retarget, or suppress any part of the reply.
+    async fn handle_control(
+        &self,
+        inbound: &Inbound,
+        command: ControlCommand,
+        topic: Option<&Topic>,
+        session: &TutorSession,
+    ) -> Result<(), AgentError> {
+        let ControlCommand::Audit { limit } = command;
+        let audit = self.state.list_audit(limit).await?;
+        let body = bounded(audit_report(limit, topic, session, &audit), MAX_REPLY_CHARS)
+            .ok_or_else(|| PortError::Invalid("audit report produced empty text".to_owned()))?;
+        let chat = &inbound.chat;
+
+        self.state
+            .append_session_events(
+                chat,
+                &[
+                    self.session_event(
+                        chat,
+                        SessionEventKind::StudentMessage,
+                        inbound.text.clone(),
+                    ),
+                ],
+            )
+            .await?;
+
+        let mut request = SendRequest::try_new(chat.clone(), body.clone())
+            .map_err(|err| PortError::Invalid(err.to_string()))?;
+        request = request.replying_to(inbound);
+        let receipt = self.messages.send(&request).await?;
+        self.audit(Some(chat.clone()), "send", format!("job={}", receipt.job))
+            .await?;
+        self.record_tutor_turn(chat, &body).await?;
+        self.audit(
+            Some(chat.clone()),
+            "control.audit",
+            format!("limit={limit} chars={}", body.chars().count()),
+        )
+        .await?;
+
+        let mut saved = session.clone();
+        saved.updated_at = self.clock.now();
+        self.state.save_session(&saved).await?;
         Ok(())
     }
 
@@ -668,6 +727,135 @@ impl Agent {
             format!("kept {COMPACTION_KEEP} recent events"),
         )])
     }
+}
+
+/// Build a bounded, deterministic audit reply. Only internally generated
+/// metrics and sanitized kind names are used; raw audit detail, message ids,
+/// chat ids, job ids, and student text are deliberately excluded.
+fn audit_report(
+    limit: usize,
+    topic: Option<&Topic>,
+    session: &TutorSession,
+    audit: &[AuditEvent],
+) -> String {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for event in audit {
+        *counts.entry(safe_kind(&event.kind)).or_insert(0) += 1;
+    }
+    let count = |kind: &str| counts.get(kind).copied().unwrap_or(0);
+    let facts = [
+        "turn.driven",
+        "turn.failed",
+        "send",
+        "reaction.sent",
+        "approval.requested",
+        "control.audit",
+    ]
+    .iter()
+    .map(|kind| format!("{kind}={}", count(kind)))
+    .collect::<Vec<_>>()
+    .join(" ");
+    let recent = if audit.is_empty() {
+        "none".to_owned()
+    } else {
+        audit
+            .iter()
+            .take(limit)
+            .map(|event| safe_kind(&event.kind))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let last_turn = audit
+        .iter()
+        .find(|event| event.kind == "turn.driven")
+        .and_then(|event| safe_turn_detail(&event.detail))
+        .unwrap_or_else(|| "none".to_owned());
+    let lesson = topic.map_or_else(|| "none".to_owned(), |item| safe_label(&item.title));
+    let open_question = if session.open_question.is_some() {
+        "yes"
+    } else {
+        "no"
+    };
+    let recommendation = if count("turn.failed") > 0 {
+        "Recommendation: a turn failed in this window; ask an operator to check the logs."
+    } else if count("approval.requested") > 0 {
+        "Recommendation: an action is waiting on operator approval; nothing destructive ran."
+    } else if session.open_question.is_some() {
+        "Recommendation: answer the open question; I will not open a second one."
+    } else {
+        "Recommendation: no action needed; keep studying or ask me to use a capability below."
+    };
+
+    format!(
+        "AUDIT — deterministic status\n\
+         Lesson: {lesson} | open question: {open_question}\n\
+         Window: {} rows of {limit} | {facts}\n\
+         Last turn: {last_turn}\n\
+         Recent kinds: {recent}\n\
+         {recommendation}\n\
+         Capabilities: quote/reply to your current message; one reaction from 👍 🙂 ❤️ 🎉 🤔 👏; \
+         bounded web research; one tracked question; topic completion; moderation request.\n\
+         Try saying: \"reply to my last message with ...\"; \"react 👍 to my last message\"; \
+         \"search the web for ...\"; \"ask me ...\".\n\
+         Boundary: replies and reactions use the current message only; older messages cannot be targeted by id.\n\
+         Needs approval: revoke, remove, membership changes, scheduled sends.\n\
+         Never allowed: raw ids, edit/delete, unlink/pairing, pin/mute/archive, status, polls, locations, contacts.",
+        audit.len()
+    )
+}
+
+fn safe_kind(value: &str) -> String {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '?'
+            }
+        })
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn safe_label(value: &str) -> String {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(AUDIT_LABEL_CHARS)
+        .collect();
+    if cleaned.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Only the exact fields written by the `turn.driven` audit line survive. This
+/// prevents a corrupt or hostile detail string from leaking an id into chat.
+fn safe_turn_detail(detail: &str) -> Option<String> {
+    let mut fields = Vec::new();
+    for token in detail.split_whitespace() {
+        let (key, value) = token.split_once('=')?;
+        if !matches!(
+            key,
+            "steps" | "reply" | "quote" | "question" | "reactions" | "actions"
+        ) || value.is_empty()
+            || value.len() > 8
+            || !value.chars().all(|ch| ch.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        fields.push(format!("{key}={value}"));
+    }
+    (!fields.is_empty()).then(|| fields.join(" "))
 }
 
 fn bounded(text: impl Into<String>, max: usize) -> Option<String> {

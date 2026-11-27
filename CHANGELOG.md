@@ -108,6 +108,11 @@ say so explicitly.
   single allowlisted emoji reaction; both accept only `target: "current"`.
 - `ReactionSink` port and live `whatsrust` reaction adapter; reactions are bound
   by `wa-agent`, audited as `reaction.sent`, and stored as `ReactionSent` events.
+- Deterministic chat `/audit`: sender-bound by hot-reloadable
+  `config.control_senders`, exact `/audit` or bounded `/audit N` grammar, and a
+  quote-bound sanitized report with status, metrics, recommendations, and
+  capability guidance (ADR-0028). Unauthorized or malformed forms fall through
+  to ordinary chat.
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

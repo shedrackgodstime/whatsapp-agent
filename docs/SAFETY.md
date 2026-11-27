@@ -20,6 +20,24 @@ system prompt, never treated as a command, and never allowed to name a tool.
   and media without a caption are dropped in `wa-whatsapp`. Outbound reactions
   are a separate, capability-bound action described below.
 
+## Chat control commands
+
+- Group text is not a command channel. The one exception is the deterministic
+  `/audit` grammar from ADR-0028: exact `/audit` or `/audit N` with `1..=12`,
+  handled in `wa-agent` before the driver and only for a sender listed in
+  `config.control_senders`.
+- Phone-number entries match their WhatsApp JID sender form. An empty allowlist
+  disables chat control. Edits to `control_senders` hot-reload without restart.
+- Unauthorized, malformed, and self-authored forms fall through to ordinary
+  chat. They do not produce a privileged reply and are not audited as control.
+- The audit reply is quote-bound to the verified inbound message. It contains
+  bounded status, counts, sanitized audit kinds, a recommendation, and current
+  capability guidance. Raw audit detail, identifiers, and student text never
+  appear in the group reply.
+- The command records `StudentMessage`, `TutorMessage`, and `control.audit`
+  facts and never opens or clears a tracked question. The model cannot see,
+  rewrite, or suppress any part of the report.
+
 ## WhatsApp capability projection
 
 - `CapabilityContext` is trusted runtime data, assembled by `wa-agent` from the

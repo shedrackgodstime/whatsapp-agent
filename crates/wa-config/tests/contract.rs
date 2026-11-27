@@ -21,7 +21,7 @@ fn temp_config() -> std::path::PathBuf {
     let path = dir.join("config.toml");
     fs::write(
         &path,
-        "schema_version = 3\ndefault_model = \"echo\"\n\n[limits]\nmax_messages_per_minute = 20\nmax_tool_calls_per_turn = 4\n\n[admin]\nbind = \"127.0.0.1:8081\"\ntoken_env = \"WA_ADMIN_TOKEN\"\n\n[whatsapp]\ndb_path = \"var/whatsapp.db\"\n",
+        "schema_version = 3\ndefault_model = \"echo\"\ncontrol_senders = [\"2348106356842\"]\n\n[limits]\nmax_messages_per_minute = 20\nmax_tool_calls_per_turn = 4\n\n[admin]\nbind = \"127.0.0.1:8081\"\ntoken_env = \"WA_ADMIN_TOKEN\"\n\n[whatsapp]\ndb_path = \"var/whatsapp.db\"\n",
     )
     .expect("write config");
     path
@@ -33,6 +33,7 @@ async fn file_provider_passes_contract() {
     let provider = FileConfigProvider::load(&path).expect("load config");
     config_contract(&provider).await;
     assert_eq!(provider.snapshot().default_model, "echo");
+    assert_eq!(provider.snapshot().control_senders, ["2348106356842"]);
 }
 
 #[tokio::test]

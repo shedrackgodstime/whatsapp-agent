@@ -74,6 +74,23 @@ failure and is not audited as a question; only `ask_question` opens a tracked
 question (ADR-0026). `reaction.sent` identifies the emoji and `target=current`;
 it never prints a raw message id (ADR-0027).
 
+### Chat audit
+
+A configured sender can ask for the same kind of status in the group with
+`/audit`, or bound the audit window with `/audit N` (`1..=12`). Add the sender
+to the top-level `control_senders` list in `config/config.toml`; phone numbers
+match their `234...@s.whatsapp.net` sender form. The list hot-reloads. An
+unauthorized or malformed form is treated as ordinary chat, so observe real
+traffic rather than sending a probe (ADR-0028).
+
+The reply is deterministic and quote-bound to that exact message. It shows the
+active lesson, open-question state, capped audit counts/kinds, the last
+`turn.driven` shape, a recommendation, and the allow/ask/deny capability posture
+with example phrasings such as “reply to my last message with ...” and “react
+👍 to my last message”. It never prints raw ids, audit detail, or student text.
+Successful commands also write `control.audit` with only the limit and reply
+length.
+
 ## Live transport
 
 Build with `cargo build --release -p wa-app --features live` and set `[whatsapp]`

@@ -142,6 +142,12 @@ pub struct Settings {
     pub schema_version: u32,
     #[serde(default)]
     pub allowed_chats: Vec<String>,
+    /// Senders allowed to invoke deterministic chat control commands. Entries
+    /// may be phone numbers or full WhatsApp JIDs; matching ignores the `@`
+    /// suffix so the live sender mapping keeps working. Empty disables chat
+    /// control. Defaults to empty so older config files stay valid.
+    #[serde(default)]
+    pub control_senders: Vec<String>,
     pub default_model: String,
     #[serde(default)]
     pub routes: Vec<ModelRoute>,
@@ -160,6 +166,7 @@ impl Default for Settings {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             allowed_chats: Vec::new(),
+            control_senders: Vec::new(),
             default_model: "echo".into(),
             routes: Vec::new(),
             providers: Vec::new(),
@@ -179,6 +186,13 @@ impl Settings {
                 found: self.schema_version,
                 expected: CURRENT_SCHEMA_VERSION,
             });
+        }
+        for sender in &self.control_senders {
+            if sender.trim().is_empty() || sender.chars().any(char::is_whitespace) {
+                return Err(crate::error::DomainError::InvalidConfig(
+                    "control_senders entries must not be empty or contain whitespace".to_owned(),
+                ));
+            }
         }
         let mut ids = std::collections::HashSet::new();
         for provider in &self.providers {

@@ -8,6 +8,10 @@ default_model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
 # Empty list means "allow all". In production, list exact group/PN JIDs.
 allowed_chats = ["120363414161396572@g.us"]
 
+# Only these senders may use deterministic chat control commands such as
+# `/audit`. Phone numbers match their WhatsApp JID sender form. Empty disables it.
+control_senders = ["2348106356842"]
+
 # Providers are OpenAI-compatible chat endpoints today. The id before the colon
 # in a model string selects one of these; a bare model uses `openai` if present.
 [[providers]]
