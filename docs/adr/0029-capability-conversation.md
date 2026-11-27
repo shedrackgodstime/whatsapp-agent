@@ -1,6 +1,6 @@
 # 0029 — Operator capability conversation
 
-- Status: Accepted
+- Status: Accepted (execution added by [0030](0030-executable-operator-tool-commands.md))
 - Date: 2026-11-27
 - Builds on: [0027](0027-whatsapp-capability-projection.md), [0028](0028-deterministic-chat-audit.md)
 

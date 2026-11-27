@@ -16,14 +16,14 @@ use wa_domain::model::{
     ApprovalRequest, AuditEvent, CapabilityContext, ChatId, ConversationTurn, Inbound,
     LessonContext, ModAction, Participant, QuestionFingerprint, QuestionRecord,
     REACTION_EMOJI_ALLOWLIST, ReactionIntent, ReactionRequest, RejectReason, RequestedAction,
-    RiskyAction, Role, RuntimeEvent, SendRequest, SessionEvent, SessionEventKind, SessionSummary,
-    Speaker, TargetHandle, ToolCatalogEntry, Topic, TopicStatus, TurnOutcome, TutorRequest,
-    TutorSession, operator_commands, tool_catalog,
+    ResearchCommand, RiskyAction, Role, RuntimeEvent, SendRequest, SessionEvent, SessionEventKind,
+    SessionSummary, Speaker, TargetHandle, ToolCatalogEntry, Topic, TopicStatus, TurnOutcome,
+    TutorRequest, TutorSession, operator_commands, tool_catalog,
 };
 use wa_domain::policy::{
-    ControlCommand, Screening, approval_fingerprint, bind_risky_action, control_command,
-    is_chat_allowed, is_control_sender, question_fingerprint, questions_are_similar,
-    reply_requires_approval, screen,
+    CHAT_SEARCH_MAX_RESULTS, ControlCommand, Screening, approval_fingerprint, bind_risky_action,
+    control_command, is_chat_allowed, is_control_sender, question_fingerprint,
+    questions_are_similar, reply_requires_approval, screen,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
@@ -45,6 +45,44 @@ const MAX_LESSON_CHARS: usize = 4000;
 const MAX_SUMMARY_CHARS: usize = 2000;
 /// Topic titles are trusted local data, but a group-visible audit line is bounded.
 const AUDIT_LABEL_CHARS: usize = 80;
+
+/// One bounded result from an operator control command. It carries only content
+/// and safe intent; the use case still binds chat, target, question, and audit
+/// identity from the verified inbound message.
+struct ControlResult {
+    body: Option<String>,
+    question: Option<QuestionRecord>,
+    events: Vec<SessionEvent>,
+    kind: &'static str,
+    detail: String,
+}
+
+impl ControlResult {
+    fn new(kind: &'static str, detail: String) -> Self {
+        Self {
+            body: None,
+            question: None,
+            events: Vec::new(),
+            kind,
+            detail,
+        }
+    }
+
+    fn with_body(mut self, body: String) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    fn with_question(mut self, question: QuestionRecord) -> Self {
+        self.question = Some(question);
+        self
+    }
+
+    fn with_events(mut self, events: Vec<SessionEvent>) -> Self {
+        self.events = events;
+        self
+    }
+}
 
 pub struct Agent {
     driver: Arc<dyn TutorDriver>,
@@ -206,12 +244,13 @@ impl Agent {
             }
         }
 
-        // A configured sender may ask for a deterministic, sanitized audit. This
-        // is the only group text treated as a command, and it never reaches the
-        // driver. Unauthorized or malformed forms simply continue below.
+        // A configured sender may issue deterministic status or tool commands.
+        // They never reach the model; payloads remain content only and all
+        // identifiers are bound from this verified inbound message. Unauthorized
+        // or malformed forms simply continue below as ordinary chat.
         if let Some(command) = control_command(&inbound, &settings) {
             return self
-                .handle_control(&inbound, command, topic.as_ref(), &session)
+                .handle_control(&inbound, command, topic.as_ref(), &mut session)
                 .await;
         }
 
@@ -356,46 +395,199 @@ impl Agent {
         Ok(())
     }
 
-    /// Deterministic chat control path. The model never sees the command and
-    /// cannot add, retarget, or suppress any part of the reply.
+    /// Deterministic operator control path. The model never sees the command
+    /// and cannot add, retarget, or suppress any part of the result. Tool
+    /// payloads are content only; every identifier is bound here.
     async fn handle_control(
         &self,
         inbound: &Inbound,
         command: ControlCommand,
         topic: Option<&Topic>,
-        session: &TutorSession,
+        session: &mut TutorSession,
     ) -> Result<(), AgentError> {
-        let (body, kind, detail) = match command {
+        let result = match command {
             ControlCommand::Audit { limit } => {
                 let audit = self.state.list_audit(limit).await?;
-                let body = bounded(audit_report(limit, topic, session, &audit), MAX_REPLY_CHARS)
-                    .ok_or_else(|| {
-                        PortError::Invalid("audit report produced empty text".to_owned())
-                    })?;
+                let report = audit_report(limit, topic, session, &audit);
+                let body = bounded(report, MAX_REPLY_CHARS)
+                    .ok_or_else(|| PortError::Invalid("audit report produced empty text".into()))?;
                 let detail = format!("limit={limit} chars={}", body.chars().count());
-                (body, "control.audit", detail)
+                ControlResult::new("control.audit", detail).with_body(body)
             }
             ControlCommand::Tools => {
                 let body = bounded(tool_report(), MAX_REPLY_CHARS)
-                    .ok_or_else(|| PortError::Invalid("tool report empty".to_owned()))?;
+                    .ok_or_else(|| PortError::Invalid("tool report empty".into()))?;
                 let detail = format!("chars={}", body.chars().count());
-                (body, "control.tools", detail)
+                ControlResult::new("control.tools", detail).with_body(body)
+            }
+            ControlCommand::Reply { text } => {
+                let body = bounded(text, MAX_REPLY_CHARS).ok_or_else(|| {
+                    PortError::Invalid("reply command produced empty text".into())
+                })?;
+                let detail = format!("chars={}", body.chars().count());
+                ControlResult::new("control.reply", detail).with_body(body)
+            }
+            ControlCommand::React { emoji } => {
+                let events = self
+                    .take_reactions(
+                        inbound,
+                        vec![ReactionIntent {
+                            emoji: emoji.clone(),
+                            target: TargetHandle::Current,
+                        }],
+                    )
+                    .await?;
+                ControlResult::new("control.react", format!("emoji={emoji}")).with_events(events)
+            }
+            ControlCommand::Search { query } => {
+                let result = match self
+                    .driver
+                    .run_research(ResearchCommand::WebSearch {
+                        query: query.clone(),
+                        max_results: CHAT_SEARCH_MAX_RESULTS,
+                    })
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(err) => {
+                        self.audit(
+                            Some(inbound.chat.clone()),
+                            "control.search.failed",
+                            bounded(err.to_string(), 300).unwrap_or_default(),
+                        )
+                        .await?;
+                        "Web research is unavailable right now.".to_owned()
+                    }
+                };
+                let body = bounded(format!("SEARCH — {query}\n{result}"), MAX_REPLY_CHARS)
+                    .ok_or_else(|| PortError::Invalid("search reply empty".into()))?;
+                let detail = format!(
+                    "query_chars={} chars={}",
+                    query.chars().count(),
+                    body.chars().count()
+                );
+                ControlResult::new("control.search", detail).with_body(body)
+            }
+            ControlCommand::Fetch { url } => {
+                let result = match self
+                    .driver
+                    .run_research(ResearchCommand::FetchUrl { url: url.clone() })
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(err) => {
+                        self.audit(
+                            Some(inbound.chat.clone()),
+                            "control.fetch.failed",
+                            bounded(err.to_string(), 300).unwrap_or_default(),
+                        )
+                        .await?;
+                        "That page could not be fetched safely.".to_owned()
+                    }
+                };
+                let body = bounded(format!("FETCH — {url}\n{result}"), MAX_REPLY_CHARS)
+                    .ok_or_else(|| PortError::Invalid("fetch reply empty".into()))?;
+                let detail = format!(
+                    "url_chars={} chars={}",
+                    url.chars().count(),
+                    body.chars().count()
+                );
+                ControlResult::new("control.fetch", detail).with_body(body)
+            }
+            ControlCommand::Ask { question } => {
+                let body = bounded(question, MAX_REPLY_CHARS)
+                    .ok_or_else(|| PortError::Invalid("ask command produced empty text".into()))?;
+                let fingerprint = question_fingerprint(&body);
+                if session
+                    .open_question
+                    .as_ref()
+                    .is_some_and(|prior| questions_are_similar(&prior.fingerprint, &fingerprint))
+                {
+                    self.audit(
+                        Some(inbound.chat.clone()),
+                        "question.rejected_duplicate",
+                        body.clone(),
+                    )
+                    .await?;
+                    let note = "That question is already open; answer it or ask something new.";
+                    return self
+                        .deliver_control_result(
+                            inbound,
+                            session,
+                            ControlResult::new("control.ask", "duplicate".to_owned())
+                                .with_body(note.to_owned()),
+                        )
+                        .await;
+                }
+                let record = QuestionRecord {
+                    text: body.clone(),
+                    fingerprint,
+                    asked_at: self.clock.now(),
+                };
+                let detail = format!("chars={}", body.chars().count());
+                ControlResult::new("control.ask", detail)
+                    .with_body(body)
+                    .with_question(record)
+            }
+            ControlCommand::Complete => {
+                let events = self
+                    .take_actions(inbound, session, vec![RequestedAction::MarkTopicComplete])
+                    .await;
+                let body = if events
+                    .iter()
+                    .any(|event| event.kind == SessionEventKind::TopicCompleted)
+                {
+                    "Marked the current lesson complete."
+                } else {
+                    "No active lesson to mark complete."
+                };
+                ControlResult::new("control.complete", "topic_completion".to_owned())
+                    .with_body(body.to_owned())
+                    .with_events(events)
+            }
+            ControlCommand::Moderate { action } => {
+                let events = self
+                    .take_actions(
+                        inbound,
+                        session,
+                        vec![RequestedAction::RequestModeration { action }],
+                    )
+                    .await;
+                let body = match action {
+                    ModAction::Warn => None,
+                    ModAction::Revoke | ModAction::Remove => {
+                        Some("Approval requested for that moderation action.".to_owned())
+                    }
+                    _ => Some("That moderation action is not supported.".to_owned()),
+                };
+                let result = ControlResult::new("control.moderation", format!("action={action:?}"))
+                    .with_events(events);
+                if let Some(body) = body {
+                    result.with_body(body)
+                } else {
+                    result
+                }
             }
         };
-        self.deliver_control_reply(inbound, body, kind, detail, session)
-            .await
+        self.deliver_control_result(inbound, session, result).await
     }
 
-    /// Every control reply shares the same binding and recording rules. The
-    /// command only chooses the body; it never chooses a destination or target.
-    async fn deliver_control_reply(
+    /// Shared binding and recording rules for every control result. A command
+    /// chooses content and safe intent only; it never chooses a destination, a
+    /// target, an approval id, or a permission.
+    async fn deliver_control_result(
         &self,
         inbound: &Inbound,
-        body: String,
-        kind: &str,
-        detail: String,
-        session: &TutorSession,
+        session: &mut TutorSession,
+        result: ControlResult,
     ) -> Result<(), AgentError> {
+        let ControlResult {
+            body,
+            question,
+            events,
+            kind,
+            detail,
+        } = result;
         let chat = &inbound.chat;
         self.state
             .append_session_events(
@@ -410,18 +602,46 @@ impl Agent {
             )
             .await?;
 
-        let mut request = SendRequest::try_new(chat.clone(), body.clone())
-            .map_err(|err| PortError::Invalid(err.to_string()))?;
-        request = request.replying_to(inbound);
-        let receipt = self.messages.send(&request).await?;
-        self.audit(Some(chat.clone()), "send", format!("job={}", receipt.job))
+        let mut delivered = false;
+        if let Some(text) = body {
+            let mut request = SendRequest::try_new(chat.clone(), text.clone())
+                .map_err(|err| PortError::Invalid(err.to_string()))?;
+            request = request.replying_to(inbound);
+            let receipt = self.messages.send(&request).await?;
+            delivered = true;
+            self.audit(Some(chat.clone()), "send", format!("job={}", receipt.job))
+                .await?;
+            self.record_tutor_turn(chat, &text).await?;
+            if let Some(record) = &question {
+                self.state
+                    .append_session_events(
+                        chat,
+                        &[self.session_event(
+                            chat,
+                            SessionEventKind::QuestionAsked,
+                            record.text.clone(),
+                        )],
+                    )
+                    .await?;
+            }
+        } else if question.is_some() {
+            self.audit(
+                Some(chat.clone()),
+                "question.dropped",
+                "question without a delivered reply".to_owned(),
+            )
             .await?;
-        self.record_tutor_turn(chat, &body).await?;
-        self.audit(Some(chat.clone()), kind, detail).await?;
+        }
 
-        let mut saved = session.clone();
-        saved.updated_at = self.clock.now();
-        self.state.save_session(&saved).await?;
+        if delivered {
+            session.open_question = question;
+        }
+        if !events.is_empty() {
+            self.state.append_session_events(chat, &events).await?;
+        }
+        self.audit(Some(chat.clone()), kind, detail).await?;
+        session.updated_at = self.clock.now();
+        self.state.save_session(session).await?;
         Ok(())
     }
 
@@ -777,6 +997,14 @@ fn audit_report(
         "reaction.sent",
         "approval.requested",
         "control.audit",
+        "control.tools",
+        "control.reply",
+        "control.react",
+        "control.search",
+        "control.fetch",
+        "control.ask",
+        "control.complete",
+        "control.moderation",
     ]
     .iter()
     .map(|kind| format!("{kind}={}", count(kind)))
@@ -849,6 +1077,8 @@ fn tool_report() -> String {
     lines.extend(
         [
             "You can ask me about these tools in normal chat; I answer from this trusted catalog.",
+            "Execution: ask in ordinary words or use an exact command below; the safe tool runs now.",
+            "The configured operator's natural requests to reply, react, search, fetch, ask, complete, or moderate are trusted intent; all targets stay bound to the current message.",
             "Research: ask for current facts and I may use web_search/fetch_url when useful.",
             "Boundary: no shell or arbitrary local commands from WhatsApp; use SSH/admin locally.",
             "Boundary: no raw ids, target selection, approvals, permissions, edits/deletes, unlink/pairing, pin/mute/archive, status, polls, locations, or contacts.",

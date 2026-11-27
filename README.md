@@ -73,10 +73,15 @@ the group. Other senders and malformed forms are treated as ordinary chat
 (ADR-0028, ADR-0029).
 
 In normal chat the operator can also ask what the agent can do or ask it to use
-its safe tools. The model answers from that same trusted catalog and may use
-research, quote/reply, reaction, question, and completion tools; a shell tool is
-deliberately absent. Non-operators get generic capability talk and cannot make
-the model list internal tools or claim permissions it does not have (ADR-0029).
+its safe tools. The model answers from that same trusted catalog and, for a
+clear operator request, actually calls the matching research, quote/reply,
+reaction, question, completion, or moderation tool. Exact sender-bound commands
+(`/reply`, `/search`, `/fetch`, `/react`, `/ask`, `/complete`, `/moderate`) run
+those tools before the model with content-only payloads and targets bound to the
+current message. Destructive variants stop at a fingerprint-bound approval. A
+shell tool is deliberately absent. Non-operators get generic capability talk and
+cannot make the model list internal tools or claim permissions it does not have
+(ADR-0029, ADR-0030).
 
 Lessons are driven by `config/topics.json`. Each row carries a destination chat,
 an RFC 3339 `scheduled_for`, and a trusted brief; the scheduler opens due rows

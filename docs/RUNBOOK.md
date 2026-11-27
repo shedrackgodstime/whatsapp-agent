@@ -101,13 +101,45 @@ or suppress it. Unauthorized or malformed forms are ordinary chat (ADR-0029).
 
 In normal chat, the same sender can ask “what tools do you have?” or “search the
 web for current JAMB syllabus topics”. The driver receives
-`can_discuss_capabilities: true` and the same catalog in trusted context, so it
-can discuss its real abilities and use its existing tools. Other senders get a
-generic capability answer with no internal tool names. Natural research may use
-`web_search`; `fetch_url` is limited to a public source the model judges
-relevant. A pasted URL is never trusted just because it was pasted. Shell, SSH,
-raw ids, approvals, permissions, unlink/pairing, and destructive actions are not
-available from WhatsApp. Observe real traffic; do not send a probe message.
+`can_discuss_capabilities: true` and the same catalog in trusted context. A
+clear ordinary request to reply, react, search, fetch, ask, complete, or moderate
+is trusted intent: the model calls the matching safe tool instead of claiming it
+cannot. Other senders get a generic capability answer with no internal tool
+names. Natural research may use `web_search`; `fetch_url` is limited to a public
+source the model judges relevant. A pasted URL is never trusted just because it
+was pasted. Shell, SSH, raw ids, approvals, permissions, unlink/pairing, and
+destructive actions are not available from WhatsApp. Observe real traffic; do
+not send a probe message.
+
+### Executable tool commands
+
+The configured sender can also bypass the model with exact commands that really
+execute the safe tool now (ADR-0030):
+
+| Command | Effect |
+|---|---|
+| `/reply <text>` or `/say <text>` | Quote-reply to that exact message with `<text>`. |
+| `/search <query>` or `/web <query>` | Run `web_search` and quote-reply with bounded results. |
+| `/fetch <url>` or `/read <url>` | Run `fetch_url` and quote-reply with bounded page content. |
+| `/react <emoji>` | Add one allowlisted reaction to that exact message; no separate reply. |
+| `/ask <question>` or `/question <question>` | Send and store one tracked question. |
+| `/complete` or `/done` | Mark the active lesson `Done`. |
+| `/moderate warn` | Send the bounded on-topic warning. |
+| `/moderate revoke` or `/moderate remove` | Create a fingerprint-bound pending approval; nothing destructive executes from chat. |
+
+Payloads are content only, capped at 1,000 characters. Targets, chats, ids,
+senders, approvals, and permissions are always bound from the verified inbound
+message by `wa-agent`. `/react` accepts only 👍 🙂 ❤️ 🎉 🤔 👏. Search results
+are capped at five. Unauthorized, malformed, empty, or oversized forms are
+ordinary chat and produce no privileged effect.
+
+Successful commands are visible in both WhatsApp and `/audit` as
+`control.reply`, `control.react`, `control.search`, `control.fetch`,
+`control.ask`, `control.complete`, or `control.moderation`, alongside the normal
+`send`, `reaction.sent`, or `approval.requested` facts. Research failures are
+audited as `control.search.failed` or `control.fetch.failed` and returned as a
+bounded unavailability reply, without provider error detail. Observe real group
+traffic; do not send a test command just to prove the path.
 
 ## Live transport
 

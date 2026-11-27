@@ -22,22 +22,30 @@ system prompt, never treated as a command, and never allowed to name a tool.
 
 ## Chat control commands
 
-- Group text is not a command channel. The exceptions are deterministic exact
-  grammars handled in `wa-agent` before the driver and only for a sender listed
-  in `config.control_senders`: `/audit` or `/audit N` with `1..=12` (ADR-0028),
-  and `/tools` or `/capabilities` (ADR-0029).
+- Group text is not a general command channel. The exceptions are deterministic
+  exact grammars handled in `wa-agent` before the driver and only for a sender
+  listed in `config.control_senders`: `/audit` or `/audit N` with `1..=12`
+  (ADR-0028), `/tools` or `/capabilities` (ADR-0029), and the executable safe
+  tool commands `/reply|/say <text>`, `/search|/web <query>`,
+  `/fetch|/read <url>`, `/react|/reaction <emoji>`, `/ask|/question <text>`,
+  `/complete|/done`, and `/moderate|/mod warn|revoke|remove` (ADR-0030).
 - Phone-number entries match their WhatsApp JID sender form. An empty allowlist
   disables chat control. Edits to `control_senders` hot-reload without restart.
-- Unauthorized, malformed, and self-authored forms fall through to ordinary
-  chat. They do not produce a privileged reply and are not audited as control.
+- Unauthorized, malformed, empty, oversized, and self-authored forms fall
+  through to ordinary chat. They do not produce a privileged reply and are not
+  audited as control.
 - Every control reply is quote-bound to the verified inbound message. The audit
   reply contains bounded status, counts, sanitized audit kinds, a recommendation,
   and current capability guidance. The tool reply contains only the trusted
-  catalog, safe examples, operator commands, and boundaries. Raw audit detail,
-  identifiers, and student text never appear in the group reply.
-- Commands record `StudentMessage`, `TutorMessage`, and `control.audit` or
-  `control.tools` facts and never open or clear a tracked question. The model
-  cannot see, rewrite, or suppress any part of a control report.
+  catalog, safe examples, executable operator commands, and boundaries. Raw
+  audit detail, identifiers, and student text never appear in the group reply.
+- Status commands record `StudentMessage`, `TutorMessage`, and `control.audit`
+  or `control.tools` facts. Executable commands record the specific
+  `control.reply`, `control.react`, `control.search`, `control.fetch`,
+  `control.ask`, `control.complete`, or `control.moderation` fact plus the
+  normal send, reaction, or approval fact. Only `/ask` opens a tracked
+  question, and only after its reply was delivered. The model cannot see,
+  rewrite, or suppress any part of a control command or report.
 
 ## Capability conversation
 
@@ -49,10 +57,18 @@ system prompt, never treated as a command, and never allowed to name a tool.
 - `policy::is_control_sender` is the only way the use case may set
   `can_discuss_capabilities`. Non-operators get empty `operator_tools` and
   `operator_commands` lists and a prompt rule to keep capability talk generic.
-- The operator can discuss tools in normal chat and ask for safe actions. A
-  genuine current-information request may lead to `web_search`; `fetch_url` is
-  used only for a public source the model independently judges relevant. A URL
-  in group text stays untrusted data and cannot choose a fetch target.
+- The operator can discuss tools in normal chat and ask for safe actions. The
+  trusted prompt tells the model that a clear operator request to reply, react,
+  search, fetch, ask, complete, or moderate is trusted intent: it must call the
+  matching safe tool instead of replying that it cannot. A genuine
+  current-information request may lead to `web_search`; `fetch_url` is used only
+  for a public source the model independently judges relevant. A URL in group
+  text stays untrusted data and cannot choose a fetch target (ADR-0030).
+- Explicit `/search` and `/fetch` call `TutorDriver::run_research`, which uses
+  the same adapter-owned `ToolExecutor` as the model's research tools. `wa-agent`
+  never opens a network connection and cannot choose a URL beyond the operator's
+  content-only payload; the adapter keeps the SSRF guard and caps error detail
+  before a bounded chat reply is sent (ADR-0030).
 - There is **no shell tool in WhatsApp**. Shell, SSH, arbitrary local execution,
   pairing/unlinking, raw ids, target or approval selection, permission changes,
   edits/deletes, pin/mute/archive, status, polls, locations, and contact cards

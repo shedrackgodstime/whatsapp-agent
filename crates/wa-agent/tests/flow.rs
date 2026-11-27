@@ -11,9 +11,9 @@ use wa_domain::fakes::{
 };
 use wa_domain::model::{
     AuditEvent, Cadence, ChatId, Inbound, LessonContext, MessageFlags, MessageId, ModAction,
-    QuestionRecord, QuestionRequest, ReactionIntent, RejectReason, SessionEvent, SessionEventKind,
-    SessionSummary, Skill, SkillId, Speaker, TargetHandle, Timestamp, Topic, TopicStatus,
-    TurnOutcome, TutorRequest, TutorSession,
+    QuestionRecord, QuestionRequest, ReactionIntent, RejectReason, ResearchCommand, SessionEvent,
+    SessionEventKind, SessionSummary, Skill, SkillId, Speaker, TargetHandle, Timestamp, Topic,
+    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
 use wa_domain::policy::{question_fingerprint, reply_requires_approval};
 use wa_domain::ports::{
@@ -43,6 +43,10 @@ fn inbound_from(text: &str, id: &str, sender: &str) -> Inbound {
     }
 }
 
+fn operator_inbound(text: &str, id: &str) -> Inbound {
+    inbound_from(text, id, "2348106356842@s.whatsapp.net")
+}
+
 fn control_settings() -> Settings {
     Settings {
         control_senders: vec!["2348106356842".to_owned()],
@@ -68,6 +72,10 @@ struct ScriptedDriver {
     outcomes: Mutex<VecDeque<TurnOutcome>>,
     lesson: Mutex<String>,
     compact_calls: Arc<Mutex<usize>>,
+    drive_calls: Arc<Mutex<usize>>,
+    research_calls: Arc<Mutex<Vec<ResearchCommand>>>,
+    research_reply: Mutex<Option<String>>,
+    research_error: Mutex<Option<String>>,
 }
 
 impl ScriptedDriver {
@@ -76,6 +84,10 @@ impl ScriptedDriver {
             outcomes: Mutex::new(outcomes.into()),
             lesson: Mutex::new("model-written lesson".to_owned()),
             compact_calls: Arc::new(Mutex::new(0)),
+            drive_calls: Arc::new(Mutex::new(0)),
+            research_calls: Arc::new(Mutex::new(Vec::new())),
+            research_reply: Mutex::new(Some("bounded research result".to_owned())),
+            research_error: Mutex::new(None),
         }
     }
 
@@ -86,17 +98,52 @@ impl ScriptedDriver {
             ..TurnOutcome::default()
         }])
     }
+
+    fn with_research_reply(self, reply: &str) -> Self {
+        *self.research_reply.lock().expect("test mutex") = Some(reply.to_owned());
+        self
+    }
+
+    fn with_research_error(self, error: &str) -> Self {
+        *self.research_error.lock().expect("test mutex") = Some(error.to_owned());
+        self
+    }
+
+    fn drive_calls(&self) -> Arc<Mutex<usize>> {
+        self.drive_calls.clone()
+    }
+
+    fn research_calls(&self) -> Arc<Mutex<Vec<ResearchCommand>>> {
+        self.research_calls.clone()
+    }
 }
 
 #[async_trait]
 impl TutorDriver for ScriptedDriver {
     async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
         let _ = request;
+        *self.drive_calls.lock().expect("test mutex") += 1;
         Ok(self
             .outcomes
             .lock()
             .expect("test mutex")
             .pop_front()
+            .unwrap_or_default())
+    }
+
+    async fn run_research(&self, command: ResearchCommand) -> PortResult<String> {
+        self.research_calls
+            .lock()
+            .expect("test mutex")
+            .push(command);
+        if let Some(error) = self.research_error.lock().expect("test mutex").clone() {
+            return Err(wa_domain::PortError::Backend(error));
+        }
+        Ok(self
+            .research_reply
+            .lock()
+            .expect("test mutex")
+            .clone()
             .unwrap_or_default())
     }
 
@@ -934,6 +981,431 @@ async fn authorized_tools_command_lists_the_trusted_catalog_without_a_model_call
             .iter()
             .all(|event| event.kind != "turn.driven")
     );
+}
+
+#[tokio::test]
+async fn operator_reply_command_executes_with_quote_binding_and_skips_the_driver() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/reply a shorter Calvin cycle explanation",
+            "reply-message",
+        ))
+        .await
+        .expect("reply command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "a shorter Calvin cycle explanation");
+    assert_eq!(
+        sent[0]
+            .reply_to
+            .as_ref()
+            .expect("quote bound")
+            .message
+            .as_str(),
+        "reply-message"
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.reply")
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .all(|event| event.kind != "turn.driven")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_react_command_executes_on_the_current_message_without_a_reply() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/react 👍 to my last message",
+            "react-message",
+        ))
+        .await
+        .expect("react command");
+
+    assert!(
+        transport.sent().is_empty(),
+        "a reaction is not a chat reply"
+    );
+    let reacted = transport.reacted();
+    assert_eq!(reacted.len(), 1);
+    assert_eq!(reacted[0].emoji, "👍");
+    assert_eq!(reacted[0].target.as_str(), "react-message");
+    assert_eq!(
+        reacted[0].sender.as_ref().expect("bound sender").as_str(),
+        "2348106356842@s.whatsapp.net"
+    );
+    assert!(!reacted[0].target_is_from_me);
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "reaction.sent")
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.react")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_search_command_runs_the_research_tool_and_reports_the_result() {
+    let driver = ScriptedDriver::reply("driver must not run")
+        .with_research_reply("JAMB syllabus: xylem carries water upward.");
+    let drive_calls = driver.drive_calls();
+    let research = driver.research_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/search current JAMB photosynthesis syllabus",
+            "search-message",
+        ))
+        .await
+        .expect("search command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .text
+            .starts_with("SEARCH — current JAMB photosynthesis syllabus")
+    );
+    assert!(sent[0].text.contains("xylem carries water upward"));
+    assert_eq!(
+        sent[0]
+            .reply_to
+            .as_ref()
+            .expect("quote bound")
+            .message
+            .as_str(),
+        "search-message"
+    );
+    assert_eq!(
+        research.lock().expect("test mutex").clone(),
+        vec![ResearchCommand::WebSearch {
+            query: "current JAMB photosynthesis syllabus".to_owned(),
+            max_results: 5,
+        }]
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.search")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_fetch_command_runs_the_same_research_tool() {
+    let driver = ScriptedDriver::reply("driver must not run")
+        .with_research_reply("JAMB syllabus page: public biology topics.");
+    let drive_calls = driver.drive_calls();
+    let research = driver.research_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/fetch https://example.org/jamb-syllabus",
+            "fetch-message",
+        ))
+        .await
+        .expect("fetch command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .text
+            .starts_with("FETCH — https://example.org/jamb-syllabus")
+    );
+    assert!(sent[0].text.contains("public biology topics"));
+    assert_eq!(
+        research.lock().expect("test mutex").clone(),
+        vec![ResearchCommand::FetchUrl {
+            url: "https://example.org/jamb-syllabus".to_owned(),
+        }]
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.fetch")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn failed_research_is_bounded_and_the_driver_stays_out() {
+    let driver = ScriptedDriver::reply("driver must not run")
+        .with_research_error("provider returned backend failure details");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/search wood combustion",
+            "failed-search-message",
+        ))
+        .await
+        .expect("failed search");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].text.contains("unavailable right now"));
+    assert!(!sent[0].text.contains("backend failure details"));
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.search.failed")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_ask_command_stores_one_tracked_question_and_skips_the_driver() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+    let chat = ChatId::try_new(CHAT).expect("valid chat");
+
+    agent
+        .handle(operator_inbound(
+            "/ask one question about the Calvin cycle",
+            "ask-message",
+        ))
+        .await
+        .expect("ask command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "one question about the Calvin cycle");
+    let session = state
+        .load_session(&chat)
+        .await
+        .expect("load session")
+        .expect("saved session");
+    assert_eq!(
+        session
+            .open_question
+            .expect("tracked question")
+            .text
+            .as_str(),
+        "one question about the Calvin cycle"
+    );
+    let events = state
+        .session_events(&chat, 32)
+        .await
+        .expect("session events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == SessionEventKind::QuestionAsked)
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.ask")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_complete_command_marks_the_active_topic_done_and_skips_the_driver() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+    let chat = ChatId::try_new(CHAT).expect("valid chat");
+    let mut active = topic("active-topic", "Photosynthesis");
+    active.status = TopicStatus::Pending;
+    state.save_topic(&active).await.expect("save active topic");
+    state
+        .append_audit(&AuditEvent {
+            id: "open-active".to_owned(),
+            at: Timestamp::from_secs(1_700_000_000),
+            chat: Some(chat.clone()),
+            kind: "lesson.opened".to_owned(),
+            detail: "active-topic job=1".to_owned(),
+        })
+        .await
+        .expect("seed opened lesson");
+
+    agent
+        .handle(operator_inbound("/complete", "complete-message"))
+        .await
+        .expect("complete command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "Marked the current lesson complete.");
+    let topics = state.load_topics(&chat).await.expect("load topics");
+    assert!(
+        topics
+            .iter()
+            .any(|item| item.id.as_str() == "active-topic" && item.status == TopicStatus::Done)
+    );
+    let events = state
+        .session_events(&chat, 32)
+        .await
+        .expect("session events");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == SessionEventKind::TopicCompleted)
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.complete")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_revoke_command_requests_approval_without_executing_it() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound(
+            "/moderate revoke please",
+            "moderate-message",
+        ))
+        .await
+        .expect("moderate command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].text,
+        "Approval requested for that moderation action."
+    );
+    assert!(
+        transport.revoked().is_empty(),
+        "destructive action did not run"
+    );
+    assert_eq!(state.list_approvals().await.expect("approvals").len(), 1);
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "approval.requested")
+    );
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.moderation")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn operator_warn_command_sends_only_the_bounded_warning() {
+    let driver = ScriptedDriver::reply("driver must not run");
+    let drive_calls = driver.drive_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(operator_inbound("/moderate warn", "warn-message"))
+        .await
+        .expect("warn command");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "Please keep the group on topic.");
+    assert!(state.list_approvals().await.expect("approvals").is_empty());
+    assert!(
+        state
+            .audit()
+            .iter()
+            .any(|event| event.kind == "control.moderation")
+    );
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 0);
+}
+
+#[tokio::test]
+async fn unauthorized_and_malformed_tool_commands_fall_through_to_ordinary_chat() {
+    let driver = ScriptedDriver::with_outcomes(vec![
+        TurnOutcome {
+            text: Some("ordinary driver answer".to_owned()),
+            steps: 1,
+            ..TurnOutcome::default()
+        },
+        TurnOutcome {
+            text: Some("ordinary driver answer".to_owned()),
+            steps: 1,
+            ..TurnOutcome::default()
+        },
+    ]);
+    let drive_calls = driver.drive_calls();
+    let research = driver.research_calls();
+    let (agent, transport, state) = agent_with_settings(driver, control_settings());
+
+    agent
+        .handle(inbound_from(
+            "/reply should not run",
+            "m1",
+            "2349122627494@s.whatsapp.net",
+        ))
+        .await
+        .expect("unauthorized command as chat");
+    agent
+        .handle(inbound_from(
+            "/react 🚀",
+            "m2",
+            "2348106356842@s.whatsapp.net",
+        ))
+        .await
+        .expect("malformed command as chat");
+
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent.iter()
+            .all(|request| request.text == "ordinary driver answer")
+    );
+    assert!(transport.reacted().is_empty());
+    assert!(transport.revoked().is_empty());
+    assert!(research.lock().expect("test mutex").is_empty());
+    for kind in [
+        "control.reply",
+        "control.react",
+        "control.search",
+        "control.fetch",
+        "control.ask",
+        "control.complete",
+        "control.moderation",
+    ] {
+        assert!(
+            state.audit().iter().all(|event| event.kind != kind),
+            "unexpected {kind}"
+        );
+    }
+    assert_eq!(*drive_calls.lock().expect("test mutex"), 2);
 }
 
 struct CapabilityProbe(Arc<Mutex<Option<bool>>>);

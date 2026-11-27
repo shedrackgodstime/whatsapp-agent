@@ -5,7 +5,8 @@
 
 use crate::config::Settings;
 use crate::model::{
-    ChatId, Inbound, ModAction, ModelId, QuestionFingerprint, RejectReason, RiskyAction, TaskKind,
+    ChatId, Inbound, ModAction, ModelId, QuestionFingerprint, REACTION_EMOJI_ALLOWLIST,
+    RejectReason, RiskyAction, TaskKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,14 +21,26 @@ pub enum Screening {
 /// The cap keeps a group-visible reply bounded even under operator command.
 pub const CHAT_AUDIT_DEFAULT_LIMIT: usize = 8;
 pub const CHAT_AUDIT_MAX_LIMIT: usize = 12;
+/// One bounded payload for an operator tool command. It keeps a group-visible
+/// reply and any research query safely small even from the trusted sender.
+pub const CHAT_TOOL_ARG_MAX_CHARS: usize = 1000;
+pub const CHAT_SEARCH_MAX_RESULTS: usize = 5;
 
 /// A narrow, deterministic command recognized before the driver runs. Group text
-/// is not generally a command channel; this is an explicit exception bound to a
-/// configured sender and an exact grammar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// is not generally a command channel; these are explicit exceptions bound to a
+/// configured sender. Payloads are content only: they never choose a chat, a
+/// target, an approval, a permission, or a tool permission.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlCommand {
     Audit { limit: usize },
     Tools,
+    Reply { text: String },
+    React { emoji: String },
+    Search { query: String },
+    Fetch { url: String },
+    Ask { question: String },
+    Complete,
+    Moderate { action: ModAction },
 }
 
 /// True only for a verified, non-self operator sender. The use case also uses
@@ -58,6 +71,52 @@ pub fn control_command(inbound: &Inbound, settings: &Settings) -> Option<Control
         "/tools" | "/capabilities" => return Some(ControlCommand::Tools),
         _ => {}
     }
+
+    if command_prefix(text, &["/complete", "/done"]) {
+        return Some(ControlCommand::Complete);
+    }
+
+    if let Some(value) = command_arg(text, &["/reply", "/say"]) {
+        return Some(ControlCommand::Reply {
+            text: value.to_owned(),
+        });
+    }
+    if let Some(value) = command_arg(text, &["/search", "/web"]) {
+        return Some(ControlCommand::Search {
+            query: value.to_owned(),
+        });
+    }
+    if let Some(value) = command_arg(text, &["/fetch", "/read"]) {
+        return Some(ControlCommand::Fetch {
+            url: value.to_owned(),
+        });
+    }
+    if let Some(value) = command_arg(text, &["/ask", "/question"]) {
+        return Some(ControlCommand::Ask {
+            question: value.to_owned(),
+        });
+    }
+    if let Some(value) = command_arg(text, &["/react", "/reaction"]) {
+        // Extra words are ignored: the emoji token is the only payload, and
+        // the target remains the verified current message.
+        let emoji = value.split_whitespace().next()?;
+        if !REACTION_EMOJI_ALLOWLIST.contains(&emoji) {
+            return None;
+        }
+        return Some(ControlCommand::React {
+            emoji: emoji.to_owned(),
+        });
+    }
+    if let Some(value) = command_arg(text, &["/moderate", "/mod"]) {
+        let action = match value.split_whitespace().next()? {
+            "warn" => ModAction::Warn,
+            "revoke" => ModAction::Revoke,
+            "remove" => ModAction::Remove,
+            _ => return None,
+        };
+        return Some(ControlCommand::Moderate { action });
+    }
+
     let digits = text.strip_prefix("/audit ")?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -67,6 +126,35 @@ pub fn control_command(inbound: &Inbound, settings: &Settings) -> Option<Control
         return None;
     }
     Some(ControlCommand::Audit { limit })
+}
+
+/// True for an exact no-argument command, possibly followed by ignored trailing
+/// words. The trailing words never become arguments or targets.
+fn command_prefix(text: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        text == *name
+            || text
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// Extract one bounded payload. Whitespace after the command is ignored so
+/// `/react 👍 to my last message` still selects only the allowlisted emoji.
+fn command_arg<'a>(text: &'a str, names: &[&str]) -> Option<&'a str> {
+    for name in names {
+        if let Some(value) = text
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(' '))
+        {
+            let value = value.trim();
+            if !value.is_empty() && value.chars().count() <= CHAT_TOOL_ARG_MAX_CHARS {
+                return Some(value);
+            }
+            return None;
+        }
+    }
+    None
 }
 
 /// Live WhatsApp senders arrive as `234...@s.whatsapp.net`; operator config may
@@ -344,6 +432,67 @@ mod tests {
                 control_command(&message, &settings),
                 Some(ControlCommand::Tools)
             );
+        }
+    }
+
+    #[test]
+    fn operator_tool_commands_are_parsed_with_content_only_payloads() {
+        let settings = control_settings();
+        let cases = [
+            (
+                "/reply explain the Calvin cycle briefly",
+                ControlCommand::Reply {
+                    text: "explain the Calvin cycle briefly".to_owned(),
+                },
+            ),
+            (
+                "/search current JAMB photosynthesis syllabus",
+                ControlCommand::Search {
+                    query: "current JAMB photosynthesis syllabus".to_owned(),
+                },
+            ),
+            (
+                "/fetch https://example.com/syllabus",
+                ControlCommand::Fetch {
+                    url: "https://example.com/syllabus".to_owned(),
+                },
+            ),
+            (
+                "/ask one question about the Calvin cycle",
+                ControlCommand::Ask {
+                    question: "one question about the Calvin cycle".to_owned(),
+                },
+            ),
+            ("/done now", ControlCommand::Complete),
+            (
+                "/react 👍 to my last message",
+                ControlCommand::React {
+                    emoji: "👍".to_owned(),
+                },
+            ),
+            (
+                "/moderate revoke please",
+                ControlCommand::Moderate {
+                    action: ModAction::Revoke,
+                },
+            ),
+        ];
+        for (text, expected) in cases {
+            let message = inbound_from(text, "2348106356842@s.whatsapp.net");
+            assert_eq!(
+                control_command(&message, &settings),
+                Some(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unlisted_emoji_and_action_are_not_control_commands() {
+        let settings = control_settings();
+        for text in ["/react 🚀", "/moderate ban"] {
+            let message = inbound_from(text, "2348106356842");
+            assert_eq!(control_command(&message, &settings), None, "{text}");
         }
     }
 

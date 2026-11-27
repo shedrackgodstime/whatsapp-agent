@@ -292,43 +292,43 @@ pub fn tool_catalog() -> Vec<ToolCatalogEntry> {
             "web_search",
             "look up public facts when accuracy or current information matters",
             "query, optional max_results",
-            "search the web for current JAMB Biology syllabus topics",
+            "search the web for current JAMB Biology syllabus topics (/search <query>)",
         ),
         entry(
             "fetch_url",
             "read one public page after the runtime's SSRF guard accepts it",
             "url",
-            "fetch the public JAMB syllabus page you trust",
+            "fetch the public JAMB syllabus page you trust (/fetch <url>)",
         ),
         entry(
             "reply_to_message",
             "send text with control over the WhatsApp quote bubble",
             "text, optional quote, target=current",
-            "reply to my last message with a shorter explanation",
+            "reply to my last message with a shorter explanation (/reply <text>)",
         ),
         entry(
             "react_to_message",
             "add one allowlisted emoji reaction to the current message",
             "emoji, target=current",
-            "react 👍 to my last message",
+            "react 👍 to my last message (/react 👍)",
         ),
         entry(
             "ask_question",
             "store the single question whose answer you actually want next",
             "text",
-            "ask me one question about the Calvin cycle",
+            "ask me one question about the Calvin cycle (/ask <question>)",
         ),
         entry(
             "mark_topic_complete",
             "retire the current lesson when it is genuinely finished",
             "none",
-            "mark this topic complete",
+            "mark this topic complete (/complete)",
         ),
         entry(
             "request_moderation",
             "record a safety request; destructive variants need operator approval",
             "action=warn | revoke | remove",
-            "request a warning for off-topic spam",
+            "request a warning for off-topic spam (/moderate warn)",
         ),
     ]
 }
@@ -338,8 +338,14 @@ pub fn tool_catalog() -> Vec<ToolCatalogEntry> {
 pub fn operator_commands() -> Vec<String> {
     vec![
         "/audit [N] — bounded deterministic status, N from 1 to 12".to_owned(),
-        "/tools — this tool catalog".to_owned(),
-        "/capabilities — this tool catalog".to_owned(),
+        "/tools or /capabilities — this catalog".to_owned(),
+        "/reply <text> or /say <text> — quote the current message with text".to_owned(),
+        "/search <query> or /web <query> — run web_search now".to_owned(),
+        "/fetch <url> or /read <url> — read one public page".to_owned(),
+        "/react <emoji> — react to the current message".to_owned(),
+        "/ask <question> — store one tracked question".to_owned(),
+        "/complete or /done — finish the active lesson".to_owned(),
+        "/moderate warn|revoke|remove — request moderation".to_owned(),
     ]
 }
 
@@ -701,6 +707,16 @@ pub struct Citation {
 pub enum RequestedAction {
     MarkTopicComplete,
     RequestModeration { action: ModAction },
+}
+
+/// A content-only research command. The operator may issue this directly in
+/// chat; it still goes through the same adapter-owned web tools as the model,
+/// and the use case decides where the result is delivered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResearchCommand {
+    WebSearch { query: String, max_results: usize },
+    FetchUrl { url: String },
 }
 
 /// What one bounded driver turn produced. `text: None` is a deliberate decision

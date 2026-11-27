@@ -119,6 +119,13 @@ say so explicitly.
   actual tools, while non-operators get generic capability talk. Natural
   research may use `web_search`/`fetch_url`; there is no shell tool in WhatsApp
   (ADR-0029).
+- Executable operator tool commands: sender-bound `/reply`, `/search`, `/fetch`,
+  `/react`, `/ask`, `/complete`, and `/moderate` now run the real safe tools
+  before the model, with content-only payloads, current-message target binding,
+  bounded research through `TutorDriver::run_research`, approval-only revoke and
+  remove, and specific `control.*` audit facts. The trusted prompt also tells the
+  model to call those tools for natural operator requests instead of refusing
+  (ADR-0030).
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

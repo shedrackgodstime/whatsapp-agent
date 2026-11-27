@@ -10,9 +10,9 @@ use crate::config::Settings;
 use crate::error::PortResult;
 use crate::model::{
     ApprovalRequest, AuditEvent, ChatId, ConversationTurn, GroupInfo, Inbound, LessonContext,
-    MessageId, Participant, ReactionRequest, Role, RuntimeEvent, ScheduledSend, SendReceipt,
-    SendRequest, SessionEvent, SessionSummary, Skill, SkillId, Timestamp, Topic, TopicStatus,
-    TurnOutcome, TutorRequest, TutorSession,
+    MessageId, Participant, ReactionRequest, ResearchCommand, Role, RuntimeEvent, ScheduledSend,
+    SendReceipt, SendRequest, SessionEvent, SessionSummary, Skill, SkillId, Timestamp, Topic,
+    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
 };
 
 /// Inbound events from a chat transport.
@@ -65,6 +65,16 @@ pub trait TutorDriver: Send + Sync {
     /// Drive one student turn. A driver may answer, stay quiet, ask one question
     /// through its tool, or request a non-message action. It cannot send.
     async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome>;
+
+    /// Run one content-only research tool directly. This lets an operator use
+    /// the exact same safe research tools the model uses, without exposing the
+    /// network adapter to the use case. Drivers without research support fail
+    /// closed; the use case sends a bounded unavailability reply.
+    async fn run_research(&self, _command: ResearchCommand) -> PortResult<String> {
+        Err(crate::error::PortError::Unavailable(
+            "research is not supported by this driver".to_owned(),
+        ))
+    }
 
     /// Compose the opening message for a due topic. Adapters that cannot reason
     /// (offline echo/rule) fall back to the operator's brief verbatim; the

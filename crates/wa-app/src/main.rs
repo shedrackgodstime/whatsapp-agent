@@ -17,7 +17,9 @@ use wa_config::{EnvSecrets, FileConfigProvider, FileSkillSource, FileTopicSource
 use wa_domain::PortResult;
 use wa_domain::config::Settings;
 use wa_domain::fakes::SystemClock;
-use wa_domain::model::{AuditEvent, LessonContext, RuntimeEvent, TurnOutcome, TutorRequest};
+use wa_domain::model::{
+    AuditEvent, LessonContext, ResearchCommand, RuntimeEvent, TurnOutcome, TutorRequest,
+};
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, IdGen, InboundStream, SecretReader,
     SkillSource, StateRepository, TopicSource, TutorDriver,
@@ -95,6 +97,11 @@ impl TutorDriver for HotDriver {
     async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
         let current = self.current.read().expect("driver lock poisoned").clone();
         current.drive_turn(request).await
+    }
+
+    async fn run_research(&self, command: ResearchCommand) -> PortResult<String> {
+        let current = self.current.read().expect("driver lock poisoned").clone();
+        current.run_research(command).await
     }
 
     async fn compose_lesson(&self, context: &LessonContext) -> PortResult<String> {
