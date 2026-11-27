@@ -1277,6 +1277,44 @@ async fn operator_search_command_runs_the_research_tool_and_reports_the_result()
 }
 
 #[tokio::test]
+async fn student_confirmation_cannot_run_an_operator_search() {
+    let driver = ScriptedDriver::reply("Let me explain wave speed instead.")
+        .with_research_reply("JAMB syllabus: xylem carries water upward.");
+    let research = driver.research_calls();
+    let (agent, _, state) = agent_with_settings(driver, control_settings());
+    let chat = ChatId::try_new(CHAT).expect("valid chat");
+    state
+        .append_session_events(
+            &chat,
+            &[SessionEvent {
+                id: "prior-offer".to_owned(),
+                chat: chat.clone(),
+                seq: 1,
+                at: Timestamp::from_secs(1_700_000_000),
+                kind: SessionEventKind::TutorMessage,
+                text: "I can search for some practice questions online for wave motion concepts"
+                    .to_owned(),
+            }],
+        )
+        .await
+        .expect("seed prior offer");
+
+    agent
+        .handle(inbound_from(
+            "Pls do",
+            "student-confirmation",
+            "2349122627494@s.whatsapp.net",
+        ))
+        .await
+        .expect("student confirmation is ordinary chat");
+
+    assert!(
+        research.lock().expect("test mutex").is_empty(),
+        "group text must never trigger research"
+    );
+}
+
+#[tokio::test]
 async fn operator_fetch_command_runs_the_same_research_tool() {
     let driver = ScriptedDriver::reply("driver must not run")
         .with_research_reply("JAMB syllabus page: public biology topics.");

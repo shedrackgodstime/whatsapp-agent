@@ -2,8 +2,9 @@
 //!
 //! It knows only domain ports. The model adapter drives one bounded turn and
 //! returns intent; this module owns every side effect, binding all identifiers
-//! to verified inbound state. There are no phases, classifiers, or extracted
-//! question cursors here.
+//! to verified inbound state. There are no phases or question cursors here;
+//! only the explicit command grammar and one narrow operator-initiated search
+//! intent are parsed before the model runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -21,9 +22,10 @@ use wa_domain::model::{
     TutorRequest, TutorSession, operator_commands, tool_catalog,
 };
 use wa_domain::policy::{
-    CHAT_SEARCH_MAX_RESULTS, ControlCommand, Screening, approval_fingerprint, bind_risky_action,
-    control_command, is_chat_allowed, is_control_sender, question_fingerprint,
-    questions_are_similar, reply_requires_approval, screen,
+    CHAT_SEARCH_MAX_RESULTS, CHAT_TOOL_ARG_MAX_CHARS, ControlCommand, OperatorToolIntent,
+    Screening, approval_fingerprint, bind_risky_action, control_command, is_chat_allowed,
+    is_control_sender, operator_tool_intent, question_fingerprint, questions_are_similar,
+    reply_requires_approval, screen,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
@@ -255,6 +257,13 @@ impl Agent {
                 .await;
         }
 
+        // The operator can ask for a search in ordinary words. This is a
+        // control-plane intent, not group text becoming a command: only the
+        // configured sender reaches it, and all targets stay bound here.
+        let prior_events = self
+            .state
+            .session_events(&inbound.chat, SESSION_EVENTS)
+            .await?;
         let prior_question = session.open_question.clone();
         let mut pre_events = Vec::new();
         if prior_question.is_some() {
@@ -269,6 +278,27 @@ impl Agent {
             SessionEventKind::StudentMessage,
             inbound.text.clone(),
         ));
+        let search_query = operator_tool_intent(&inbound, &settings)
+            .map(|intent| match intent {
+                OperatorToolIntent::Search { query } => query,
+            })
+            .or_else(|| {
+                (is_control_sender(&inbound, &settings) && is_search_confirmation(&inbound.text))
+                    .then(|| confirmation_search_query(&prior_events, topic.as_ref()))
+                    .flatten()
+            });
+        if let Some(query) = search_query {
+            let (summary, detail) = self
+                .run_operator_search(&query, Some(&inbound.chat), "operator.search.failed")
+                .await?;
+            pre_events.push(self.session_event(
+                &inbound.chat,
+                SessionEventKind::ToolResult,
+                format!("web_search({query}) -> {summary}"),
+            ));
+            self.audit(Some(inbound.chat.clone()), "operator.search", detail)
+                .await?;
+        }
         self.state
             .append_session_events(&inbound.chat, &pre_events)
             .await?;
@@ -288,7 +318,7 @@ impl Agent {
                     .is_some_and(|current| bundle.topic_id == current.id)
             })
             .map(|bundle| bundle.digest.clone())
-            .filter(|digest| !digest.trim().is_empty());
+            .and_then(clean_research_digest);
         let request = TutorRequest {
             environment: CapabilityContext::with_capability_discovery(
                 &inbound,
@@ -407,6 +437,49 @@ impl Agent {
         Ok(())
     }
 
+    /// Executes one operator search and reduces it to a bounded, readable
+    /// report. Raw provider JSON never reaches WhatsApp or the next prompt.
+    async fn run_operator_search(
+        &self,
+        query: &str,
+        audit_chat: Option<&ChatId>,
+        failure_kind: &str,
+    ) -> Result<(String, String), AgentError> {
+        match self
+            .driver
+            .run_research(ResearchCommand::WebSearch {
+                query: query.to_owned(),
+                max_results: CHAT_SEARCH_MAX_RESULTS,
+            })
+            .await
+        {
+            Ok(raw) => {
+                let report = compact_search_report(query, &raw);
+                let detail = format!(
+                    "query_chars={} chars={}",
+                    query.chars().count(),
+                    report.chars().count()
+                );
+                Ok((report, detail))
+            }
+            Err(err) => {
+                self.audit(
+                    audit_chat.cloned(),
+                    failure_kind,
+                    bounded(err.to_string(), 300).unwrap_or_default(),
+                )
+                .await?;
+                let report = format!("Web research is unavailable right now for \"{query}\".");
+                let detail = format!(
+                    "query_chars={} chars={}",
+                    query.chars().count(),
+                    report.len()
+                );
+                Ok((report, detail))
+            }
+        }
+    }
+
     /// Deterministic operator control path. The model never sees the command
     /// and cannot add, retarget, or suppress any part of the result. Tool
     /// payloads are content only; every identifier is bound here.
@@ -452,32 +525,11 @@ impl Agent {
                 ControlResult::new("control.react", format!("emoji={emoji}")).with_events(events)
             }
             ControlCommand::Search { query } => {
-                let result = match self
-                    .driver
-                    .run_research(ResearchCommand::WebSearch {
-                        query: query.clone(),
-                        max_results: CHAT_SEARCH_MAX_RESULTS,
-                    })
-                    .await
-                {
-                    Ok(value) => value,
-                    Err(err) => {
-                        self.audit(
-                            Some(inbound.chat.clone()),
-                            "control.search.failed",
-                            bounded(err.to_string(), 300).unwrap_or_default(),
-                        )
-                        .await?;
-                        "Web research is unavailable right now.".to_owned()
-                    }
-                };
-                let body = present(format!("SEARCH — {query}\n{result}"), MAX_REPLY_CHARS)
+                let (report, detail) = self
+                    .run_operator_search(&query, Some(&inbound.chat), "control.search.failed")
+                    .await?;
+                let body = present(report, MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("search reply empty".into()))?;
-                let detail = format!(
-                    "query_chars={} chars={}",
-                    query.chars().count(),
-                    body.chars().count()
-                );
                 ControlResult::new("control.search", detail).with_body(body)
             }
             ControlCommand::Fetch { url } => {
@@ -497,7 +549,7 @@ impl Agent {
                         "That page could not be fetched safely.".to_owned()
                     }
                 };
-                let body = present(format!("FETCH — {url}\n{result}"), MAX_REPLY_CHARS)
+                let body = present(compact_fetch_report(&url, &result), MAX_REPLY_CHARS)
                     .ok_or_else(|| PortError::Invalid("fetch reply empty".into()))?;
                 let detail = format!(
                     "url_chars={} chars={}",
@@ -1369,6 +1421,166 @@ fn port_error(err: AgentError) -> PortError {
     }
 }
 
+fn short_text(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_owned();
+    }
+    let mut out = trimmed.chars().take(limit).collect::<String>();
+    out.push('…');
+    out
+}
+
+fn looks_like_json(raw: &str) -> bool {
+    matches!(raw.trim_start().chars().next(), Some('{' | '['))
+}
+
+fn compact_search_report(query: &str, raw: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        if looks_like_json(raw) || raw.trim().is_empty() {
+            return format!("No readable web result for \"{query}\".");
+        }
+        return short_text(&format!("SEARCH — {query}\n{}", raw.trim()), 520);
+    };
+    let Some(results) = value.get("results").and_then(serde_json::Value::as_array) else {
+        return format!("I did not find a usable web result for \"{query}\".");
+    };
+    if results.is_empty() {
+        return format!("I did not find a usable web result for \"{query}\".");
+    }
+    let mut lines = vec![format!(
+        "Found {} source(s) for \"{query}\":",
+        results.len()
+    )];
+    for item in results.iter().take(3) {
+        let title = item
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Source");
+        let url = item
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if title.is_empty() && url.is_empty() {
+            continue;
+        }
+        lines.push(format!(
+            "- {}: {}",
+            short_text(title, 70),
+            short_text(url, 120)
+        ));
+    }
+    if lines.len() == 1 {
+        return format!("I did not find a usable web result for \"{query}\".");
+    }
+    short_text(&lines.join("\n"), 520)
+}
+
+fn compact_fetch_report(url: &str, raw: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        if looks_like_json(raw) || raw.trim().is_empty() {
+            return format!("FETCH — {url}\nNo readable page text.");
+        }
+        return short_text(&format!("FETCH — {url}\n{}", raw.trim()), 520);
+    };
+    let title = value
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Source");
+    let final_url = value
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(url);
+    let content = value
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let note = if content.trim().is_empty() {
+        "No readable page text.".to_owned()
+    } else {
+        short_text(content, 320)
+    };
+    short_text(
+        &format!(
+            "{}: {}\n{}",
+            short_text(title, 80),
+            short_text(final_url, 140),
+            note
+        ),
+        520,
+    )
+}
+
+fn is_search_confirmation(text: &str) -> bool {
+    let lowered = text
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches(['.', '!', '?'])
+        .to_owned();
+    matches!(
+        lowered.as_str(),
+        "yes"
+            | "y"
+            | "pls do"
+            | "please do"
+            | "do it"
+            | "do that"
+            | "go ahead"
+            | "ok do"
+            | "okay do"
+            | "sure do"
+            | "yes please"
+            | "yes pls"
+    )
+}
+
+fn confirmation_search_query(events: &[SessionEvent], topic: Option<&Topic>) -> Option<String> {
+    let prior = events.iter().rev().find(|event| {
+        event.kind == SessionEventKind::TutorMessage
+            && event.text.to_ascii_lowercase().contains("search")
+    })?;
+    let lowered = prior.text.to_ascii_lowercase();
+    let raw = [
+        "search the web for ",
+        "search online for ",
+        "search for ",
+        "search ",
+    ]
+    .iter()
+    .find_map(|phrase| lowered.split_once(phrase).map(|(_, rest)| rest.trim()))?;
+    let mut query = raw.trim_end_matches(['.', '!', '?']).trim().to_owned();
+    for article in ["some ", "a ", "the "] {
+        if let Some(rest) = query.strip_prefix(article) {
+            query = rest.trim().to_owned();
+            break;
+        }
+    }
+    if query.is_empty() {
+        return None;
+    }
+    if let Some(topic) = topic {
+        query = format!("{query} ({})", topic.title);
+    }
+    Some(query.chars().take(CHAT_TOOL_ARG_MAX_CHARS).collect())
+}
+
+fn clean_research_digest(digest: String) -> Option<String> {
+    let mut blocks = Vec::new();
+    for block in digest.split("[R").skip(1) {
+        let block = format!("[R{block}");
+        let unreadable = block.contains('\u{FFFD}')
+            || block.contains("Content extraction failed")
+            || block
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'));
+        if !unreadable {
+            blocks.push(block.trim().to_owned());
+        }
+    }
+    let joined = blocks.join("\n\n").trim().to_owned();
+    (!joined.is_empty()).then_some(joined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1411,5 +1623,53 @@ mod tests {
         assert!(summary.as_str().contains("Newton's Laws"));
         assert!(!summary.as_str().contains("Open a fresh tutorial"));
         assert!(!summary.as_str().contains("exactly one question"));
+    }
+
+    #[test]
+    fn search_report_is_bounded_and_never_pastes_raw_json() {
+        let raw = r#"{"provider":"exa","results":[{"title":"JAMB Physics Wave motion Past Questions","url":"https://example.test/wave","snippet":"Question 1 ... a very long untrusted snippet"},{"title":"JAMB Progressive wave equation","url":"https://example.test/progressive","snippet":"Question 2 ... another long snippet"}]}"#;
+        let report = compact_search_report("jamb past questions", raw);
+        assert!(report.contains("Found 2 source(s)"));
+        assert!(report.contains("https://example.test/wave"));
+        assert!(!report.contains('{'));
+        assert!(!report.contains("very long untrusted snippet"));
+        assert!(report.chars().count() <= 520);
+    }
+
+    #[test]
+    fn confirmation_reuses_the_prior_search_offer() {
+        let chat = ChatId::try_new("group@g.us").expect("valid");
+        let events = [SessionEvent {
+            id: "event-1".to_owned(),
+            chat: chat.clone(),
+            seq: 1,
+            at: wa_domain::model::Timestamp::from_secs(1_700_000_000),
+            kind: SessionEventKind::TutorMessage,
+            text: "I can search for some practice questions online for wave motion concepts"
+                .to_owned(),
+        }];
+        let topic = Topic {
+            id: wa_domain::model::SkillId::try_new("wave").expect("valid"),
+            chat,
+            title: "JAMB Physics: Wave Motion".to_owned(),
+            body: "Teach wave motion.".to_owned(),
+            cadence: wa_domain::model::Cadence::Seconds(86_400),
+            next_due: wa_domain::model::Timestamp::from_secs(0),
+            status: TopicStatus::Done,
+            one_shot: true,
+        };
+        let query = confirmation_search_query(&events, Some(&topic)).expect("query");
+        assert!(query.contains("practice questions online for wave motion concepts"));
+        assert!(query.contains("JAMB Physics: Wave Motion"));
+    }
+
+    #[test]
+    fn stale_binary_research_blocks_are_dropped_before_prompting() {
+        let dirty = "[R1] Bad — https://example.test/pdf\n\u{FFFD}binary bytes\n\n\
+                     [R2] Good — https://example.test/page\nxylem carries water\n";
+        assert_eq!(
+            clean_research_digest(dirty.to_owned()).as_deref(),
+            Some("[R2] Good — https://example.test/page\nxylem carries water")
+        );
     }
 }

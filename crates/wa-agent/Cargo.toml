@@ -10,6 +10,7 @@ description = "Use cases: screen, decide, act, audit. Depends only on wa-domain.
 [dependencies]
 wa-domain.workspace = true
 async-trait.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

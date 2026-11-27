@@ -128,6 +128,67 @@ pub fn control_command(inbound: &Inbound, settings: &Settings) -> Option<Control
     Some(ControlCommand::Audit { limit })
 }
 
+/// A narrow natural-language tool intent for the verified operator. Only web
+/// search is handled here; every other natural request still reaches the driver's
+/// typed tools. This is a control-plane grammar, not a general chat classifier:
+/// it runs only for the configured sender and derives no target, chat, approval,
+/// permission, or URL beyond the bounded search text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperatorToolIntent {
+    Search { query: String },
+}
+
+pub fn operator_tool_intent(inbound: &Inbound, settings: &Settings) -> Option<OperatorToolIntent> {
+    if !is_control_sender(inbound, settings) {
+        return None;
+    }
+    let mut text = inbound.text.trim().to_ascii_lowercase();
+    for phrase in [
+        "please ",
+        "pls ",
+        "can you ",
+        "could you ",
+        "will you ",
+        "kindly ",
+    ] {
+        if let Some(rest) = text.strip_prefix(phrase) {
+            text = rest.trim_start().to_owned();
+            break;
+        }
+    }
+    let verbs = [
+        "search the web for ",
+        "search online for ",
+        "search the web ",
+        "search online ",
+        "web search for ",
+        "web search ",
+        "search for ",
+        "look up ",
+        "find online ",
+        "google ",
+        "search ",
+    ];
+    let mut query = verbs
+        .iter()
+        .find_map(|verb| text.strip_prefix(verb).map(str::trim))?
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_owned();
+    for article in ["some ", "a ", "the "] {
+        if let Some(rest) = query.strip_prefix(article) {
+            query = rest.trim().to_owned();
+            break;
+        }
+    }
+    if query.is_empty() {
+        return None;
+    }
+    Some(OperatorToolIntent::Search {
+        query: query.chars().take(CHAT_TOOL_ARG_MAX_CHARS).collect(),
+    })
+}
+
 /// True for an exact no-argument command, possibly followed by ignored trailing
 /// words. The trailing words never become arguments or targets.
 fn command_prefix(text: &str, names: &[&str]) -> bool {
@@ -622,5 +683,27 @@ mod tests {
         let different = question_fingerprint("State Newton's third law with an example.");
         assert!(questions_are_similar(&first, &rephrased));
         assert!(!questions_are_similar(&first, &different));
+    }
+
+    #[test]
+    fn natural_search_intent_is_bound_to_the_operator() {
+        let settings = control_settings();
+        let operator = inbound_from(
+            "Search for jamb past questions",
+            "2348106356842@s.whatsapp.net",
+        );
+        assert_eq!(
+            operator_tool_intent(&operator, &settings),
+            Some(OperatorToolIntent::Search {
+                query: "jamb past questions".to_owned()
+            })
+        );
+        let student = inbound_from(
+            "Search for jamb past questions",
+            "2349122627494@s.whatsapp.net",
+        );
+        assert_eq!(operator_tool_intent(&student, &settings), None);
+        let confirmation = inbound_from("Pls do", "2348106356842@s.whatsapp.net");
+        assert_eq!(operator_tool_intent(&confirmation, &settings), None);
     }
 }
