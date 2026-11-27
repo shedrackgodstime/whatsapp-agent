@@ -1208,29 +1208,15 @@ impl RigReasoner {
         }
         // A near-identical tutor text in the recent event window is a repeated
         // turn, not continuity. Suppress it deterministically so a model that
-        // loops on an offer cannot paste it into the group three times. A bare
-        // greeting is presence, not a repeated teaching move, so it still gets
-        // its one fresh reply.
+        // loops on an offer cannot paste it into the group three times. Bare
+        // greetings are handled in `drive_turn`: they get a revision request,
+        // not a repeat and not silence.
         if !is_bare_ping(&request.inbound.text)
-            && reply_text
-                .as_ref()
-                .is_some_and(|text| text.chars().count() >= 30)
+            && repeated_tutor_text(request, reply_text.as_deref())
         {
-            let candidate = question_fingerprint(reply_text.as_deref().unwrap_or(""));
-            let repeated = request
-                .events
-                .iter()
-                .rev()
-                .filter(|event| {
-                    event.kind == SessionEventKind::TutorMessage && event.text.chars().count() >= 30
-                })
-                .take(6)
-                .any(|event| questions_are_similar(&question_fingerprint(&event.text), &candidate));
-            if repeated {
-                tracing::info!("repeated tutor reply suppressed");
-                reply_text = None;
-                question = None;
-            }
+            tracing::info!("repeated tutor reply suppressed");
+            reply_text = None;
+            question = None;
         }
         let quote_current = state.quote_current.or(wire.quote_current);
 
@@ -1276,6 +1262,27 @@ fn is_duplicate_question(context: Option<&TutorRequest>, text: &str) -> bool {
         .is_some_and(|prior| questions_are_similar(&prior.fingerprint, &question_fingerprint(text)))
 }
 
+/// Whether a candidate reply is effectively a tutor line already in the recent
+/// event window. Shared by normal suppression and the bare-ping freshness retry.
+fn repeated_tutor_text(request: &TutorRequest, reply: Option<&str>) -> bool {
+    let Some(text) = reply else {
+        return false;
+    };
+    if text.chars().count() < 30 {
+        return false;
+    }
+    let candidate = question_fingerprint(text);
+    request
+        .events
+        .iter()
+        .rev()
+        .filter(|event| {
+            event.kind == SessionEventKind::TutorMessage && event.text.chars().count() >= 30
+        })
+        .take(6)
+        .any(|event| questions_are_similar(&question_fingerprint(&event.text), &candidate))
+}
+
 fn tool_error(call: &ToolCall, message: &str) -> ToolResult {
     let mut result = call.result(vec![ToolResultContent::text(message)]);
     result.is_error = true;
@@ -1291,7 +1298,49 @@ impl TutorDriver for RigReasoner {
         let mut attempts = Vec::new();
         for model in self.candidates(request.task, &request.settings) {
             match self.drive_once(&model, request, max_calls).await {
-                Ok(outcome) => return Ok(outcome),
+                Ok(outcome) => {
+                    // A bare ping deserves a reply, but not a replay. If the
+                    // draft repeats a recent tutor line, give the model one
+                    // explicit revision chance before choosing silence over a
+                    // duplicate pasted into the group.
+                    if is_bare_ping(&request.inbound.text)
+                        && repeated_tutor_text(request, outcome.text.as_deref())
+                    {
+                        tracing::info!(
+                            "repeated reply to a presence ping; requesting a fresh line"
+                        );
+                        let mut revised = request.clone();
+                        revised.events.push(SessionEvent {
+                            id: format!("fresh-revision:{}", request.inbound.id.as_str()),
+                            chat: request.inbound.chat.clone(),
+                            seq: request.events.last().map_or(1, |event| event.seq + 1),
+                            at: request.now,
+                            kind: SessionEventKind::ToolResult,
+                            text: "That draft repeats an earlier tutor message. Write one short, fresh line that moves the lesson forward; do not repeat or summarise the recap."
+                                .to_owned(),
+                        });
+                        match self.drive_once(&model, &revised, max_calls).await {
+                            Ok(second) => {
+                                if repeated_tutor_text(&revised, second.text.as_deref()) {
+                                    tracing::info!(
+                                        "fresh-line revision still repeated; staying quiet"
+                                    );
+                                    let mut quiet = second;
+                                    quiet.text = None;
+                                    quiet.question = None;
+                                    return Ok(quiet);
+                                }
+                                return Ok(second);
+                            }
+                            Err(err) => {
+                                tracing::warn!(%err, model = %model, "fresh-line revision rejected; trying fallback");
+                                attempts.push(format!("{model}: {err}"));
+                                continue;
+                            }
+                        }
+                    }
+                    return Ok(outcome);
+                }
                 Err(err) => {
                     tracing::warn!(%err, model = %model, "model turn rejected; trying fallback");
                     attempts.push(format!("{model}: {err}"));
@@ -1943,9 +1992,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bare_ping_is_not_silenced_by_repeat_suppression() {
+    async fn a_bare_ping_gets_a_fresh_line_instead_of_a_repeat() {
         let phrase = "I can search for some practice questions online for wave motion concepts";
-        let (driver, _) = driver_with(&[format!(r#"{{"reply":"{phrase}"}}"#).as_str()]);
+        let fresh = "Let's take frequency next: it is cycles per second.";
+        let fresh_wire = r#"{"reply":"Let's take frequency next: it is cycles per second."}"#;
+        let wire = format!(r#"{{"reply":"{phrase}"}}"#);
+        let (driver, fake) = driver_with(&[wire.as_str(), fresh_wire]);
         let mut request = sample_request();
         request.inbound.text = "Hey?".to_owned();
         let mut prior = sample_event(phrase);
@@ -1954,8 +2006,26 @@ mod tests {
         let outcome = driver.drive_turn(&request).await.expect("turn outcome");
         assert_eq!(
             outcome.text.as_deref(),
-            Some(phrase),
-            "presence pings still deserve a fresh reply"
+            Some(fresh),
+            "presence pings deserve a fresh reply, not a replay"
+        );
+        assert!(fake.prompts()[1].contains("repeats an earlier tutor message"));
+    }
+
+    #[tokio::test]
+    async fn a_bare_ping_revision_that_still_repeats_chooses_silence() {
+        let phrase = "I can search for some practice questions online for wave motion concepts";
+        let wire = format!(r#"{{"reply":"{phrase}"}}"#);
+        let (driver, _) = driver_with(&[wire.as_str(), wire.as_str()]);
+        let mut request = sample_request();
+        request.inbound.text = "??".to_owned();
+        let mut prior = sample_event(phrase);
+        prior.kind = SessionEventKind::TutorMessage;
+        request.events = vec![prior];
+        let outcome = driver.drive_turn(&request).await.expect("turn outcome");
+        assert_eq!(
+            outcome.text, None,
+            "never paste the same tutor line twice just because it was a ping"
         );
     }
 

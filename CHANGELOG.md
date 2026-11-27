@@ -156,8 +156,9 @@ say so explicitly.
   at the transport boundary. The model still sees only the compact verified
   sender, and outbound quotes still target only the current inbound message.
 - Bare WhatsApp presence pings such as `?` and `Hey?` are no longer swallowed by
-  repeated-text suppression. The driver gives one fresh, forward-moving reply,
-  and compaction no longer records a greeting as the student's last answer.
+  repeated-text suppression, but they also cannot replay an old recap: a
+  repeated draft gets one explicit fresh-line revision, then silence. Compaction
+  no longer records a greeting as the student's last answer.
 - Incoming WhatsApp reply context is now used as a pointer to the quoted point:
   the tutor answers it and never claims it cannot reply or react. Raw stanza ids
   and participant JIDs stay hidden; outbound quotes target only the current
