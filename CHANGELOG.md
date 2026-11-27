@@ -7,6 +7,13 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- Written observation-action redesign contract in `docs/redesign/` (including
+  normative type/trust/policy schemas) and ADR-0033. It defines typed perception
+  from whatsrust, typed memory, one authority-led tutor action union,
+  deterministic validation/binding, explicit silence, exact control grammar, and
+  a replayable trace per inbound sequence. SAFETY.md and the change playbook were
+  aligned to the observe-only, no-test-message rules. This is documentation only;
+  no runtime behavior changed in this commit. See `docs/redesign/README.md`.
 - Workspace skeleton with strict inward-only dependency rule.
 - `wa-domain`: newtypes, driver/session types, pure policy functions, ports, std-only fakes.
 - `wa-contracts`: shared conformance suite for adapters.

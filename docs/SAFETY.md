@@ -268,11 +268,16 @@ The live transport is opt-in (`--features live`). Before enabling it:
   `[whatsapp].allowed_numbers` matches the accounts you intend to admit.
 - **Only one client may own a linked device at a time.** Copying `whatsapp.db`
   does not create a new device identity: a second process authenticates, but
-  WhatsApp then issues `StreamReplaced` to both clients. Stop the existing bridge
-  first, or use a separately linked session (ADR-0017). Never unlink the linked
-  device merely to restart this service.
+  WhatsApp then issues `StreamReplaced` to both clients. During initial bring-up
+  only, stop the existing bridge first (ADR-0017). Never unlink the linked device
+  merely to restart this service. The old "separately linked session" and
+  `live_observe` guidance was initial bring-up precedent; redesign validation and
+  rollout do not restart the bridge or create a second session — they observe the
+  one running bridge only.
 - Confirm the admin token is set and the loopback-only listener is reachable
   only through the intended tunnel.
-- Exercise an approval end to end in a test chat before granting real moderation.
+- Validate approvals with replay/fake-sink contract tests and real-traffic
+  observation. Do not exercise an approval in a test chat and do not send probe
+  messages (ADR-0033, `docs/redesign/07-validation-and-regression.md`).
 - Keep provider keys out of the config file and restrict the DB files to the
   service user.

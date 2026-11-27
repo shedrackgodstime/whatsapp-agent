@@ -3,6 +3,11 @@
 One ADR per boundary decision. An ADR is immutable once accepted; supersede it with
 a new numbered record. A status note may point to the record that replaced a mechanism.
 
+Status note: ADR-0017 and the early `live_observe` precedent describe initial
+linked-device bring-up. ADR-0033 supersedes that validation mechanism: redesign
+work observes the one running bridge, never a second session, fresh link, or
+unlink.
+
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
@@ -37,3 +42,4 @@ a new numbered record. A status note may point to the record that replaced a mec
 | [0030](0030-executable-operator-tool-commands.md) | Executable operator tool commands | Accepted |
 | [0031](0031-outbound-whatsapp-native-presentation.md) | Outbound WhatsApp-native presentation | Accepted |
 | [0032](0032-pre-opening-lesson-research.md) | Pre-opening lesson research | Accepted |
+| [0033](0033-observation-action-architecture.md) | Observation-action architecture for the WhatsApp tutor | Accepted (target rebuild; implementation path in `docs/redesign/`) |
