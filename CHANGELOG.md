@@ -7,6 +7,10 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0037 defines typed state and approval persistence: one
+  `TypedStateRepository`, migration 0006, fingerprint-bound approvals carrying
+  their concrete bound action, deterministic topic refs, and append-only trace
+  attempts. This records the schema and trust boundary before the runtime cutover.
 - ADR-0036 amends the redesign cutover: Phases 2–7 become one replacement-first
   clean-cutover track, the final codebase has one typed path, config schema v5
   replaces `[redesign]` flags with a single `tutor_enabled` kill switch, and
