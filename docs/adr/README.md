@@ -1,0 +1,34 @@
+# Architecture Decision Records
+
+One ADR per boundary decision. An ADR is immutable once accepted; supersede it with
+a new numbered record. A status note may point to the record that replaced a mechanism.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-workspace-and-crate-boundaries.md) | Workspace and crate boundaries | Accepted |
+| [0003](0003-domain-purity-and-ports.md) | Domain purity and ports | Accepted (types updated by 0025) |
+| [0004](0004-error-handling.md) | Error handling per layer | Accepted |
+| [0005](0005-configuration-and-hot-reload.md) | Configuration and hot reload | Accepted (driver handle renamed by 0025) |
+| [0006](0006-state-and-migrations.md) | State and migrations | Accepted |
+| [0007](0007-model-provider-adapter.md) | Model/provider adapter | Accepted (provider pin; port superseded by 0025) |
+| [0008](0008-whatsapp-transport-adapter.md) | WhatsApp transport adapter | Accepted (live, opt-in) |
+| [0009](0009-scheduling-and-durability.md) | Scheduling and durability | Accepted (tiered) |
+| [0010](0010-control-plane.md) | Control plane | Accepted (axum) |
+| [0011](0011-feature-flags-and-independent-crates.md) | Feature flags and independent crates | Accepted |
+| [0012](0012-toolchain-and-ci.md) | Toolchain and CI enforcement | Accepted |
+| [0013](0013-safety-and-untrusted-input.md) | Safety and untrusted input | Accepted (wire superseded by 0025) |
+| [0014](0014-versioning-and-change-playbook.md) | Versioning and change playbook | Accepted |
+| [0015](0015-intent-only-decision-wire.md) | Intent-only decision wire | Superseded by 0025 |
+| [0016](0016-stable-transport-build.md) | Stable transport build | Accepted |
+| [0017](0017-linked-device-exclusivity.md) | Linked-device exclusivity | Accepted |
+| [0018](0018-trusted-local-instruction-source.md) | Trusted local instruction source | Accepted (context renamed by 0025) |
+| [0019](0019-topic-driven-lesson-dispatch.md) | Topic-driven lesson dispatch | Accepted |
+| [0020](0020-live-runtime-hardening.md) | Live runtime hardening | Accepted |
+| [0021](0021-dated-lesson-briefs-and-model-written-lessons.md) | Dated lesson briefs and model-written lessons | Accepted (`TutorDriver::compose_lesson` retained) |
+| [0022](0022-bounded-model-research-tools.md) | Bounded model research tools | Accepted (tools expanded by 0025) |
+| [0023](0023-conversation-bound-replies.md) | Conversation-bound replies | Accepted (binding retained by 0025) |
+| [0024](0024-explicit-lesson-state.md) | Explicit lesson state | **Superseded by 0025** |
+| [0025](0025-tutor-session-driver.md) | Tutor session driver | Accepted (prose rule amended by 0026) |
+| [0026](0026-prose-questions-are-conversation.md) | Prose questions are conversation | Accepted |
+| [0027](0027-whatsapp-capability-projection.md) | WhatsApp capability projection | Accepted |

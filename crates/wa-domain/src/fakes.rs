@@ -1,0 +1,628 @@
+//! Std-only test doubles. These live in the domain so every adapter and use case
+//! can test against the same contracts without a database or a network.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use crate::config::Settings;
+use crate::error::PortResult;
+use crate::model::{
+    ApprovalRequest, ApprovalStatus, AuditEvent, CapabilityContext, ChatId, ConversationTurn,
+    GroupInfo, Inbound, JobId, MessageId, Participant, ReactionRequest, Role, RuntimeEvent,
+    ScheduledSend, SendReceipt, SendRequest, SessionEvent, Skill, SkillId, Timestamp, Topic,
+    TopicStatus, TurnOutcome, TutorRequest, TutorSession,
+};
+use crate::ports::{
+    Clock, ConfigProvider, EventPublisher, GroupMutator, GroupReader, IdGen, InboundStream,
+    LessonWriter, MessageSink, ReactionSink, ScheduleSink, SecretReader, SkillSource,
+    StateRepository, TopicSource, TutorDriver,
+};
+
+/// Wall-clock implementation used by the composition root.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        Timestamp::from_secs(secs)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FixedClock(pub Timestamp);
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SequentialIdGen {
+    next: Mutex<u64>,
+}
+
+impl IdGen for SequentialIdGen {
+    fn new_id(&self) -> String {
+        let mut guard = self.next.lock().expect("test mutex");
+        *guard += 1;
+        format!("id-{guard}")
+    }
+}
+
+#[derive(Debug)]
+pub struct FixedConfig(pub Settings);
+
+#[async_trait]
+impl ConfigProvider for FixedConfig {
+    fn snapshot(&self) -> Settings {
+        self.0.clone()
+    }
+
+    async fn changed(&self) -> PortResult<Settings> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Driver that always replies with a deterministic echo. Useful for wiring tests.
+#[derive(Debug, Default)]
+pub struct EchoReasoner;
+
+#[async_trait]
+impl TutorDriver for EchoReasoner {
+    async fn drive_turn(&self, request: &TutorRequest) -> PortResult<TurnOutcome> {
+        Ok(TurnOutcome {
+            text: Some(format!("echo: {}", request.inbound.text)),
+            steps: 1,
+            ..TurnOutcome::default()
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct SinkInner {
+    sent: Vec<SendRequest>,
+    scheduled: Vec<ScheduledSend>,
+    revoked: Vec<MessageId>,
+    removed: Vec<Participant>,
+    reacted: Vec<ReactionRequest>,
+    inbound: Vec<Inbound>,
+}
+
+/// Records all side effects for assertions. Implements every outbound port plus
+/// `InboundStream` so a whole use-case test needs no external service.
+#[derive(Debug, Default)]
+pub struct RecordingTransport {
+    inner: Mutex<SinkInner>,
+}
+
+impl RecordingTransport {
+    pub fn inject(&self, inbound: Inbound) {
+        self.inner.lock().expect("test mutex").inbound.push(inbound);
+    }
+
+    pub fn sent(&self) -> Vec<SendRequest> {
+        self.inner.lock().expect("test mutex").sent.clone()
+    }
+
+    pub fn scheduled(&self) -> Vec<ScheduledSend> {
+        self.inner.lock().expect("test mutex").scheduled.clone()
+    }
+
+    pub fn revoked(&self) -> Vec<MessageId> {
+        self.inner.lock().expect("test mutex").revoked.clone()
+    }
+
+    pub fn removed(&self) -> Vec<Participant> {
+        self.inner.lock().expect("test mutex").removed.clone()
+    }
+
+    pub fn reacted(&self) -> Vec<ReactionRequest> {
+        self.inner.lock().expect("test mutex").reacted.clone()
+    }
+}
+
+#[async_trait]
+impl InboundStream for RecordingTransport {
+    async fn next(&self) -> PortResult<Option<Inbound>> {
+        Ok(self.inner.lock().expect("test mutex").inbound.pop())
+    }
+}
+
+#[async_trait]
+impl MessageSink for RecordingTransport {
+    async fn send(&self, request: &SendRequest) -> PortResult<SendReceipt> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        inner.sent.push(request.clone());
+        Ok(SendReceipt {
+            job: JobId::try_new(format!("job-{}", inner.sent.len()))
+                .expect("generated id is valid"),
+            accepted_at: Timestamp::from_secs(0),
+        })
+    }
+}
+
+#[async_trait]
+impl ReactionSink for RecordingTransport {
+    async fn react(&self, request: &ReactionRequest) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .reacted
+            .push(request.clone());
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ScheduleSink for RecordingTransport {
+    async fn send_at(&self, request: &SendRequest, at: Timestamp) -> PortResult<ScheduledSend> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let scheduled = ScheduledSend {
+            job: JobId::try_new(format!("job-{}", inner.scheduled.len() + 1))
+                .expect("generated id is valid"),
+            request: request.clone(),
+            at,
+        };
+        inner.scheduled.push(scheduled.clone());
+        Ok(scheduled)
+    }
+}
+
+#[async_trait]
+impl GroupReader for RecordingTransport {
+    async fn info(&self, chat: &ChatId) -> PortResult<GroupInfo> {
+        Ok(GroupInfo {
+            chat: chat.clone(),
+            subject: String::new(),
+            participants: Vec::new(),
+        })
+    }
+}
+
+#[async_trait]
+impl GroupMutator for RecordingTransport {
+    async fn revoke(&self, _chat: &ChatId, message: &MessageId) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .revoked
+            .push(message.clone());
+        Ok(())
+    }
+
+    async fn remove(&self, _chat: &ChatId, sender: &Participant) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .removed
+            .push(sender.clone());
+        Ok(())
+    }
+
+    async fn set_role(&self, _chat: &ChatId, _sender: &Participant, _role: Role) -> PortResult<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct StateInner {
+    seen: HashSet<String>,
+    topics: HashMap<String, Vec<Topic>>,
+    turns: HashMap<String, Vec<ConversationTurn>>,
+    sessions: HashMap<String, TutorSession>,
+    session_events: HashMap<String, Vec<SessionEvent>>,
+    audit: Vec<AuditEvent>,
+    approvals: HashMap<String, ApprovalRequest>,
+}
+
+#[derive(Debug, Default)]
+pub struct InMemoryState {
+    inner: Mutex<StateInner>,
+}
+
+impl InMemoryState {
+    pub fn audit(&self) -> Vec<AuditEvent> {
+        self.inner.lock().expect("test mutex").audit.clone()
+    }
+}
+
+#[async_trait]
+impl StateRepository for InMemoryState {
+    async fn ping(&self) -> PortResult<()> {
+        Ok(())
+    }
+
+    async fn is_duplicate(&self, id: &MessageId) -> PortResult<bool> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .seen
+            .contains(id.as_str()))
+    }
+
+    async fn mark_seen(&self, inbound: &Inbound) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .seen
+            .insert(inbound.id.as_str().to_owned());
+        Ok(())
+    }
+
+    async fn append_turn(&self, chat: &ChatId, turn: &ConversationTurn) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .turns
+            .entry(chat.as_str().to_owned())
+            .or_default()
+            .push(turn.clone());
+        Ok(())
+    }
+
+    async fn recent_turns(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<ConversationTurn>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .turns
+            .get(chat.as_str())
+            .map(|turns| turns.iter().rev().take(limit).rev().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn load_session(&self, chat: &ChatId) -> PortResult<Option<TutorSession>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .sessions
+            .get(chat.as_str())
+            .cloned())
+    }
+
+    async fn save_session(&self, session: &TutorSession) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .sessions
+            .insert(session.chat.as_str().to_owned(), session.clone());
+        Ok(())
+    }
+
+    async fn append_session_events(
+        &self,
+        chat: &ChatId,
+        events: &[SessionEvent],
+    ) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let stored = inner
+            .session_events
+            .entry(chat.as_str().to_owned())
+            .or_default();
+        for event in events {
+            let seq = stored.len() as u64 + 1;
+            stored.push(SessionEvent {
+                id: format!("session-event-{seq}"),
+                chat: chat.clone(),
+                seq,
+                at: event.at,
+                kind: event.kind,
+                text: event.text.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn session_events(&self, chat: &ChatId, limit: usize) -> PortResult<Vec<SessionEvent>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .session_events
+            .get(chat.as_str())
+            .map(|events| events.iter().rev().take(limit).rev().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    async fn trim_session_events(&self, chat: &ChatId, keep: usize) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        if let Some(events) = inner.session_events.get_mut(chat.as_str())
+            && events.len() > keep
+        {
+            let drop = events.len() - keep;
+            events.drain(0..drop);
+        }
+        Ok(())
+    }
+
+    async fn load_topics(&self, chat: &ChatId) -> PortResult<Vec<Topic>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .topics
+            .get(chat.as_str())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn list_topics(&self, limit: usize) -> PortResult<Vec<Topic>> {
+        let mut topics: Vec<Topic> = self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .topics
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        topics.sort_by(|left, right| {
+            left.next_due
+                .cmp(&right.next_due)
+                .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+        });
+        topics.truncate(limit);
+        Ok(topics)
+    }
+
+    async fn save_topic(&self, topic: &Topic) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let list = inner
+            .topics
+            .entry(topic.chat.as_str().to_owned())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|item| item.id == topic.id) {
+            *existing = topic.clone();
+        } else {
+            list.push(topic.clone());
+        }
+        Ok(())
+    }
+
+    async fn list_due_topics(&self, now: Timestamp, limit: usize) -> PortResult<Vec<Topic>> {
+        let mut due: Vec<Topic> = self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .topics
+            .values()
+            .flatten()
+            .filter(|topic| topic.status == TopicStatus::Pending && topic.next_due <= now)
+            .cloned()
+            .collect();
+        due.sort_by(|left, right| {
+            left.next_due
+                .cmp(&right.next_due)
+                .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+        });
+        due.truncate(limit);
+        Ok(due)
+    }
+
+    async fn advance_topic(
+        &self,
+        id: &SkillId,
+        next_due: Timestamp,
+        status: TopicStatus,
+    ) -> PortResult<()> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        for list in inner.topics.values_mut() {
+            if let Some(topic) = list.iter_mut().find(|topic| topic.id == *id) {
+                topic.next_due = next_due;
+                topic.status = status;
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn append_audit(&self, event: &AuditEvent) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .audit
+            .push(event.clone());
+        Ok(())
+    }
+
+    async fn list_audit(&self, limit: usize) -> PortResult<Vec<AuditEvent>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .audit
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn save_approval(&self, approval: &ApprovalRequest) -> PortResult<()> {
+        self.inner
+            .lock()
+            .expect("test mutex")
+            .approvals
+            .insert(approval.id.clone(), approval.clone());
+        Ok(())
+    }
+
+    async fn load_approval(&self, id: &str) -> PortResult<Option<ApprovalRequest>> {
+        Ok(self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .approvals
+            .get(id)
+            .cloned())
+    }
+
+    async fn list_approvals(&self) -> PortResult<Vec<ApprovalRequest>> {
+        let mut approvals: Vec<_> = self
+            .inner
+            .lock()
+            .expect("test mutex")
+            .approvals
+            .values()
+            .cloned()
+            .collect();
+        approvals.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(approvals)
+    }
+
+    async fn consume_approval(
+        &self,
+        id: &str,
+        fingerprint: &str,
+    ) -> PortResult<Option<ApprovalRequest>> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let Some(approval) = inner.approvals.get_mut(id) else {
+            return Ok(None);
+        };
+        if approval.status != ApprovalStatus::Pending || approval.fingerprint != fingerprint {
+            return Ok(None);
+        }
+        approval.status = ApprovalStatus::Approved;
+        Ok(Some(approval.clone()))
+    }
+
+    async fn deny_approval(
+        &self,
+        id: &str,
+        fingerprint: &str,
+    ) -> PortResult<Option<ApprovalRequest>> {
+        let mut inner = self.inner.lock().expect("test mutex");
+        let Some(approval) = inner.approvals.get_mut(id) else {
+            return Ok(None);
+        };
+        if approval.status != ApprovalStatus::Pending || approval.fingerprint != fingerprint {
+            return Ok(None);
+        }
+        approval.status = ApprovalStatus::Denied;
+        Ok(Some(approval.clone()))
+    }
+}
+
+/// Skill source for tests. Production skills come from `wa-config::FileSkillSource`.
+#[derive(Debug, Default)]
+pub struct FixedSkills(pub Vec<Skill>);
+
+impl SkillSource for FixedSkills {
+    fn load(&self) -> PortResult<Vec<Skill>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Drops live notifications. Used where a test only cares about state.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopEvents;
+
+impl EventPublisher for NoopEvents {
+    fn publish(&self, _event: RuntimeEvent) {}
+}
+
+/// Captures live notifications so use-case tests can assert the SSE surface.
+#[derive(Debug, Default)]
+pub struct RecordingEvents {
+    events: Mutex<Vec<RuntimeEvent>>,
+}
+
+impl RecordingEvents {
+    pub fn events(&self) -> Vec<RuntimeEvent> {
+        self.events.lock().expect("test mutex").clone()
+    }
+}
+
+impl EventPublisher for RecordingEvents {
+    fn publish(&self, event: RuntimeEvent) {
+        self.events.lock().expect("test mutex").push(event);
+    }
+}
+
+/// Lesson writer for scheduler tests. It records the topics it was asked to
+/// open and never touches a model or a transport.
+#[derive(Debug, Default)]
+pub struct RecordingLessons {
+    opened: Mutex<Vec<Topic>>,
+    fail: bool,
+}
+
+impl RecordingLessons {
+    pub fn failing() -> Self {
+        Self {
+            opened: Mutex::new(Vec::new()),
+            fail: true,
+        }
+    }
+
+    pub fn opened(&self) -> Vec<Topic> {
+        self.opened.lock().expect("test mutex").clone()
+    }
+}
+
+#[async_trait]
+impl LessonWriter for RecordingLessons {
+    async fn open_topic(&self, topic: &Topic) -> PortResult<bool> {
+        if self.fail {
+            return Err(crate::PortError::Unavailable(
+                "lesson writer unavailable".to_owned(),
+            ));
+        }
+        self.opened.lock().expect("test mutex").push(topic.clone());
+        Ok(true)
+    }
+}
+
+/// Topic source for tests. Production topics come from `wa-config::FileTopicSource`.
+#[derive(Debug, Default)]
+pub struct FixedTopics(pub Vec<Topic>);
+
+impl TopicSource for FixedTopics {
+    fn load(&self) -> PortResult<Vec<Topic>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Secret reader for tests. Production secrets come from `wa-config::EnvSecrets`.
+#[derive(Debug, Default)]
+pub struct FixedSecrets(pub HashMap<String, String>);
+
+impl SecretReader for FixedSecrets {
+    fn read(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+}
+
+pub fn sample_request() -> TutorRequest {
+    let inbound = Inbound {
+        id: MessageId::try_new("msg-1").expect("valid"),
+        chat: ChatId::try_new("120363414161396572@g.us").expect("valid"),
+        chat_kind: crate::model::ChatKind::Group,
+        sender: crate::model::SenderId::try_new("sender-1").expect("valid"),
+        text: "Good morning class".to_owned(),
+        flags: crate::model::MessageFlags::default(),
+        received_at: Timestamp::from_secs(1_700_000_000),
+        reply_to: None,
+    };
+    TutorRequest {
+        environment: CapabilityContext::new(&inbound, &[]),
+        inbound,
+        task: crate::model::TaskKind::Reply,
+        topic: None,
+        events: Vec::new(),
+        summary: crate::model::SessionSummary::default(),
+        open_question: None,
+        skills: Vec::new(),
+        now: Timestamp::from_secs(1_700_000_000),
+        settings: Settings::default(),
+    }
+}

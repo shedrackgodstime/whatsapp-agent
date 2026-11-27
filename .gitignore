@@ -1,0 +1,13 @@
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+.env
+.env*
+!.env.example
+config/local.toml
+var/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store

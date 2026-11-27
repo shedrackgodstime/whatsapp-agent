@@ -1,0 +1,23 @@
+[package]
+name = "wa-agent"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Use cases: screen, decide, act, audit. Depends only on wa-domain."
+
+[dependencies]
+wa-domain.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wa-contracts.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,46 @@
+[package]
+name = "wa-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Composition root: the single deployable binary."
+
+[features]
+default = ["rig"]
+# The real provider adapter is enabled in production builds. Offline builds keep
+# working with just the rule reasoner when this feature is off.
+rig = ["wa-llm/rig"]
+# Live WhatsApp session. Opt-in until a real session has been validated on the VPS.
+live = ["wa-whatsapp/live"]
+
+[[example]]
+name = "provider_smoke"
+required-features = ["rig"]
+
+[[example]]
+name = "live_observe"
+required-features = ["live"]
+
+[dependencies]
+async-trait.workspace = true
+wa-domain.workspace = true
+wa-agent.workspace = true
+wa-config.workspace = true
+wa-state.workspace = true
+wa-llm.workspace = true
+wa-whatsapp.workspace = true
+wa-scheduler.workspace = true
+wa-web.workspace = true
+wa-mcp.workspace = true
+
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

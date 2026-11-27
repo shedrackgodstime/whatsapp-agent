@@ -1,0 +1,73 @@
+# whatsapp-agent configuration — edited over SSH or through the web control plane.
+# Unknown keys are rejected at startup. schema_version must match the binary.
+# API keys are never written here: only the env var names are stored below.
+
+schema_version = 3
+default_model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
+
+# Empty list means "allow all". In production, list exact group/PN JIDs.
+allowed_chats = ["120363414161396572@g.us"]
+
+# Providers are OpenAI-compatible chat endpoints today. The id before the colon
+# in a model string selects one of these; a bare model uses `openai` if present.
+[[providers]]
+id = "openai"
+kind = "OpenAiCompatible"
+api_key_env = "OPENAI_API_KEY"
+base_url = "https://api.openai.com/v1"
+
+[[providers]]
+id = "groq"
+kind = "OpenAiCompatible"
+api_key_env = "GROQ_API_KEY"
+base_url = "https://api.groq.com/openai/v1"
+
+# NVIDIA's public gateway names this model nvidia/nemotron-3.5-bolt-e4b. Only
+# the first colon in a model string separates the provider, so the slashes are
+# part of the model name sent to the endpoint.
+[[providers]]
+id = "nvidia"
+kind = "OpenAiCompatible"
+api_key_env = "NVIDIA_API_KEY"
+base_url = "https://integrate.api.nvidia.com/v1"
+
+# Nemotron drives the reasoning-heavy tasks; the small Groq model keeps
+# classification cheap and fast and falls back to Nemotron.
+[[routes]]
+task = "Reply"
+model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
+fallback = ["groq:openai/gpt-oss-120b", "openai:gpt-4o-mini"]
+
+[[routes]]
+task = "Tutor"
+model = "nvidia:nvidia/nemotron-3.5-bolt-e4b"
+fallback = ["groq:openai/gpt-oss-120b", "openai:gpt-4o"]
+
+[[routes]]
+task = "Classify"
+model = "groq:llama-3.1-8b-instant"
+fallback = ["nvidia:nvidia/nemotron-3.5-bolt-e4b", "openai:gpt-4o-mini"]
+
+[limits]
+max_messages_per_minute = 20
+max_tool_calls_per_turn = 4
+require_approval = ["revoke_message", "remove_participants", "change_membership"]
+
+[admin]
+bind = "127.0.0.1:8081"
+token_env = "WA_ADMIN_TOKEN"
+
+# Used only by builds with the `live` feature. The session DB must be writable
+# by the service user; leave pair_phone unset to link by QR on first start.
+[whatsapp]
+db_path = "var/whatsapp.db"
+bridge_id = "whatsapp-agent"
+device_name = "whatsapp-agent"
+# pair_phone = "2348106356842"
+allowed_numbers = []
+min_send_interval_ms = 400
+send_burst = 5
+max_reconnect_delay_secs = 60
+drain_timeout_secs = 10
+skip_history_sync = true
+auto_mark_read = false

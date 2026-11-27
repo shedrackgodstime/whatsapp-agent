@@ -1,0 +1,185 @@
+# Safety model
+
+## Untrusted input
+
+Every inbound group message is untrusted data. It is never concatenated into a
+system prompt, never treated as a command, and never allowed to name a tool.
+
+- `wa-domain::policy::screen` runs **before the driver** and before any tool.
+- Injection markers are rejected with `RejectReason::Injection` and only audited.
+- Allowlist (`config.allowed_chats`) is enforced before reasoning.
+- Self-authored messages are ignored (`RejectReason::SelfOwned`).
+- Dedupe by WhatsApp message ID prevents replayed events from acting twice.
+- The model sees the message inside an `untrusted_message` field and returns a
+  `TurnOutcome`. The final wire has no `chat`, `message`, `sender`, `approval`,
+  `fingerprint`, or permission field. Tool arguments carry content only or an
+  opaque handle such as `current` (ADR-0025, ADR-0027). `Agent` binds every chat
+  and reply target from verified inbound state. Malformed or failed model
+  replies produce no action.
+- Only text/caption events map to `Inbound`; inbound reactions, polls, receipts
+  and media without a caption are dropped in `wa-whatsapp`. Outbound reactions
+  are a separate, capability-bound action described below.
+
+## WhatsApp capability projection
+
+- `CapabilityContext` is trusted runtime data, assembled by `wa-agent` from the
+  verified inbound message and session events. It tells the driver the channel,
+  chat kind, the only targetable handle (`current`), bounded read-only recent
+  message refs, the reaction allowlist, and what is denied. Raw `whatsrust`
+  tool schemas and raw JIDs/message ids never reach the model (ADR-0027).
+- If the student used WhatsApp's reply feature, `IncomingReplyContext` records
+  only that a quote occurred and a bounded quoted-text preview. Raw stanza ids
+  and participant JIDs are discarded by `wa-whatsapp`; quoted text is still
+  untrusted group content and cannot select a tool or target.
+- Permission posture is allow/deny/ask without exposing bridge authority:
+  - allow: text reply, quote choice, one allowlisted reaction, research, tracked
+    question, topic completion, moderation request
+  - ask: revoke, remove, membership changes, scheduled sends outside the normal
+    topic flow
+  - deny: raw identifiers, editing sent messages, unlink/pairing, pin/mute/archive,
+    status posts, polls, locations, and contact cards
+- `reply_to_message { text, quote?, target? }` may set text and quote choice;
+  `react_to_message { emoji, target? }` may request one emoji. Any target other
+  than `current`, any emoji outside `👍 🙂 ❤️ 🎉 🤔 👏`, or a second reaction
+  fails at the tool boundary.
+- `wa-agent` validates the reaction intent and constructs `ReactionRequest` only
+  from the verified inbound chat, message id, sender, and `from_me` flag. The
+  transport cannot infer a target from model output. A sent reaction is audited
+  as `reaction.sent` and stored as a `ReactionSent` session event.
+- The default remains a WhatsApp quote reply to the current message. Setting
+  `quote_current: false` sends plain text to the same verified chat; it never
+  retargets the message.
+
+## Trusted local instructions
+
+- `AGENTS.md` and `skills/*/SKILL.md` under the config directory are read only
+  by `wa-config::FileSkillSource`, re-read every turn, and passed as
+  `trusted_instructions` separate from `untrusted_message` (ADR-0018). They are
+  the instruction baseline and skill deltas, not executable code.
+- These files describe teaching behavior and subject reference. They do not
+  create tools, recipients, approvals, or bypass `policy::screen`.
+- Malformed frontmatter and files over 8,000 characters fail closed. The rig
+  prompt takes at most 8 skills and 2,000 characters per body.
+- Nothing in a group message can add, edit, or override a trusted skill.
+
+## Session memory and questions
+
+- Durable `SessionEvent` rows are the driver's memory. They are written by
+  `wa-agent` from verified message and tool facts, never extracted from model
+  prose or group commands.
+- `TutorSession` holds only the active topic, a compact summary, and at most one
+  open question. The active topic comes from the newest `lesson.opened` audit
+  event; older one-shot topics cannot compete for the current subject.
+- A tracked question exists only when the model calls `ask_question`. The tool
+  may be called at most once per turn; a second call returns an error result.
+- A `?` in reply prose is ordinary WhatsApp conversation. It is stored as a
+  tutor message but never becomes an open question, so a rhetorical question,
+  a quoted student question, or a natural “anything else?” cannot drop a good
+  reply (ADR-0026).
+- Duplicate and near-duplicate questions are rejected against the current open
+  question using a normalized fingerprint. The model is told it was a duplicate
+  and cannot silently re-ask the same thing.
+- A question is stored only after its reply was actually delivered. Held or
+  failed sends never open a question.
+- Silence is a valid turn. There is no phase, no question quota, and no required
+  question ending. Confusion, complaints, greetings, and side questions are
+  handled as ordinary conversation by the driver (ADR-0025).
+
+## Scheduled lessons
+
+- `config/topics.json` is operator-authored. `FileTopicSource` accepts an RFC
+  3339 `scheduled_for` or a legacy epoch `next_due`, and bounds the file to
+  64,000 characters, 200 topics, and 2,000 characters per brief. Ids must be
+  unique and each row must name a destination chat (ADR-0019, ADR-0021).
+- Dated rows default to one-shot: the model opens the lesson at the operator's
+  time, then retires. Recurring rows keep a positive cadence and a saved cursor.
+- A lesson's recipient comes from the trusted row, never from message text,
+  sender names, or model output. `Agent::open_topic` rechecks `allowed_chats`
+  before it asks the model to write anything.
+- `TopicScheduler` hands a due row to `LessonWriter`, which loads local skills,
+  calls `compose_lesson`, and sends the model-written text to the stored chat.
+  Opening also records a `TopicOpened` event and clears any stale open question,
+  but it never extracts a question from the tutorial prose.
+- Startup seeding and per-tick reconciliation never overwrite a completed
+  one-shot or a recurring cursor, so a restart or content edit cannot replay the
+  same lesson. `Done` topics never become due again. A done one-shot is not
+  reopened by editing `scheduled_for`; use a new topic id.
+- Research tools are read-only and bounded. `fetch_url` resolves the host first
+  and refuses loopback, private, local, and link-local addresses, so a group
+  message or model hallucination cannot turn the agent into an SSRF proxy
+  (ADR-0022, ADR-0025).
+- Changing an existing topic's chat in the file is ignored; retargeting is an
+  explicit control-plane write with an audit event.
+
+## Destructive actions
+
+`policy::moderation_requires_approval` is fail-closed for revoke and remove;
+`warn` is the only non-destructive moderation action. Sends are held when
+`config.limits.require_approval` contains `send_message`
+(`reply_requires_approval`). The driver never sees either flag.
+
+1. The use case binds the action to the **verified** chat and message
+   (`policy::bind_risky_action`) before fingerprinting.
+2. `ApprovalRequest` is persisted with the argument fingerprint and status
+   `Pending`.
+3. `StateRepository::consume_approval` atomically checks the fingerprint and
+   flips `Pending → Approved`; a wrong fingerprint, a denial, or a replay fails.
+4. Only then does `Agent::execute_approval` call a mutating port.
+
+Operators use `GET /approvals`, `POST /approvals/{id}/approve`, and
+`POST /approvals/{id}/deny`. Each write must echo the displayed fingerprint.
+This mirrors the decision-binding used by ADK-Rust's `tool_call_fingerprint`.
+
+## Rate limiting, steps, and serialization
+
+- `config.limits.max_messages_per_minute` drives a 60-second sliding window keyed
+  by `chat + sender` in `wa-agent`. Zero means deny everything; a backwards
+  clock fails closed. Rejections are audited as `RejectReason::Spam`.
+- `config.limits.max_tool_calls_per_turn` is clamped to a hard cap. The driver
+  also allows at most three tool rounds. At the limit it uses the final answer it
+  has or returns an empty `TurnOutcome` (silence); it never loops or escalates.
+- The question-revision path is one extra completion, not an unbounded repair
+  loop.
+- `Agent` holds one async mutex per chat. Messages from the same chat never
+  overlap; different chats do not block each other.
+- Counters are per process. If another process is ever added, it needs a shared
+  limiter in front of the service (ADR-0013).
+
+## Secrets and admin API
+
+- `/health` and `/ready` are public. `/settings`, `/topics`, `/audit`, `/events`,
+  and all `/approvals` routes require `Authorization: Bearer <token>`.
+- The token is read through the domain `SecretReader` port (`wa-config::EnvSecrets`)
+  from the env var named in `config.admin.token_env`. Missing token → `503`, so a
+  misconfigured service does not silently become open.
+- Provider API keys are likewise read only from configured env vars.
+- The web port binds to loopback. Reach it via SSH tunnel or Tailscale.
+
+## Audit
+
+Every event — screening rejection, rate-limit rejection, `turn.driven` (with
+quote and reaction counts), `turn.failed`, send, reaction, schedule, question
+rejection/drop, approval request/execution/denial, compaction, moderation,
+reload — is appended through `StateRepository::append_audit`. The audit log is
+the system of record for
+"what did the agent do and why". Group history is not. Authorized operators
+can read the newest 500 rows per request at `GET /audit?limit=N` (ADR-0010).
+`/events` mirrors the same facts live through `EventPublisher`; it is a
+notification channel, not evidence, and subscribers that disconnect lose events.
+
+## Live-operation gates
+
+The live transport is opt-in (`--features live`). Before enabling it:
+
+- Pair/link a dedicated session with the configured `db_path` and confirm
+  `[whatsapp].allowed_numbers` matches the accounts you intend to admit.
+- **Only one client may own a linked device at a time.** Copying `whatsapp.db`
+  does not create a new device identity: a second process authenticates, but
+  WhatsApp then issues `StreamReplaced` to both clients. Stop the existing bridge
+  first, or use a separately linked session (ADR-0017). Never unlink the linked
+  device merely to restart this service.
+- Confirm the admin token is set and the loopback-only listener is reachable
+  only through the intended tunnel.
+- Exercise an approval end to end in a test chat before granting real moderation.
+- Keep provider keys out of the config file and restrict the DB files to the
+  service user.

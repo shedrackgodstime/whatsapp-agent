@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "topics": [
+    {
+      "id": "newton-laws-model-led-2026-11-26",
+      "chat": "120363414161396572@g.us",
+      "title": "JAMB Physics: Newton's Laws of Motion",
+      "brief": "Open a model-written JAMB Physics tutorial on Newton's laws of motion. State and explain all three laws in exam-ready language, define force and inertia, use one everyday example, and include one common exam trap about action-reaction pairs acting on different bodies. Let the opening end naturally; ask a question only if it genuinely helps the student take the next step.",
+      "scheduled_for": "2026-11-26T21:20:00Z",
+      "one_shot": true
+    },
+    {
+      "id": "newton-laws-model-led-2026-11-26-retry",
+      "chat": "120363414161396572@g.us",
+      "title": "JAMB Physics: Newton's Laws of Motion (corrected opening)",
+      "brief": "This is a NEW topic. Ignore all earlier tutorials and questions in the group; do not continue transport in plants. Open a fresh model-written JAMB Physics tutorial on Newton's laws of motion only. State and explain all three laws in exam-ready language, define force and inertia, use one everyday example, and include one common exam trap about action-reaction pairs acting on different bodies. Let the opening end naturally; ask a question only if it genuinely helps the student take the next step.",
+      "scheduled_for": "2026-11-26T21:27:30Z",
+      "one_shot": true
+    },
+    {
+      "id": "jamb-transport-in-plants-model-led-2026-11-26",
+      "chat": "120363414161396572@g.us",
+      "title": "JAMB Biology: Transport in Plants",
+      "brief": "Open a model-written JAMB Biology tutorial on transport in plants. Cover xylem and phloem, the direction of movement, the main structural adaptations, and the water pathway from soil to stomata. Include one exam trap. Let the opening end naturally; ask a question only if it genuinely helps the student take the next step.",
+      "scheduled_for": "2026-11-26T21:36:00+01:00",
+      "one_shot": true
+    },
+    {
+      "id": "jamb-photosynthesis-model-led-2026-11-27",
+      "chat": "120363414161396572@g.us",
+      "title": "JAMB Biology: Photosynthesis",
+      "brief": "Open a model-written JAMB Biology tutorial on photosynthesis. Explain the raw materials, site, stages, and the light-dependent/light-independent relationship in exam-ready terms. Include one common misconception. Let the opening end naturally; ask a question only if it genuinely helps the student take the next step.",
+      "scheduled_for": "2026-11-27T08:00:00+01:00",
+      "one_shot": true
+    },
+    {
+      "id": "jamb-respiration-model-led-2026-11-28",
+      "chat": "120363414161396572@g.us",
+      "title": "JAMB Biology: Respiration",
+      "brief": "Open a model-written JAMB Biology tutorial on respiration. Contrast aerobic and anaerobic respiration, state where the main stages occur, and explain ATP in simple exam-focused language. Include one exam trap. Let the opening end naturally; ask a question only if it genuinely helps the student take the next step.",
+      "scheduled_for": "2026-11-28T08:00:00+01:00",
+      "one_shot": true
+    }
+  ]
+}

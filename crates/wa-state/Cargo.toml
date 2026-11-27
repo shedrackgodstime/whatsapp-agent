@@ -1,0 +1,26 @@
+[package]
+name = "wa-state"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "StateRepository adapters: SQLite and in-memory."
+
+[features]
+default = ["sqlite"]
+sqlite = ["dep:rusqlite", "dep:serde_json"]
+memory = []
+
+[dependencies]
+wa-domain.workspace = true
+async-trait.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+wa-contracts.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
