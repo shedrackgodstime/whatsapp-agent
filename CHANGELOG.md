@@ -131,6 +131,11 @@ say so explicitly.
   and works with a prompt rule that asks the model to write native syntax
   directly. Research note: `docs/whatsapp-richtext-research-2026-11-27.md`
   (ADR-0031).
+- Tightened WhatsApp formatting discipline in both prompts and expanded the pure
+  converter for triple emphasis, `+`/`•` bullets, `>quote`, heading closing
+  hashes, single-line triple-backtick spans, and idempotence. Formatting is now
+  explicitly limited to short keywords, real steps or options, ordered numbers,
+  quoted words, and exact values (ADR-0031).
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

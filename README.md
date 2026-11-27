@@ -85,8 +85,10 @@ cannot make the model list internal tools or claim permissions it does not have
 
 Replies use WhatsApp-native formatting, not pasted Markdown: single `*bold*`,
 `_italic_`, `~strike~`, triple-backtick blocks, inline backticks, and
-line-leading list or quote markers. The model is prompted for that syntax and a
-pure outbound presentation layer normalizes common Markdown before any send.
+line-leading list or quote markers. The model is prompted for that syntax and
+uses it sparingly: short keywords, real steps or options, ordered numbers,
+quoted words, and exact values only. A pure outbound presentation layer
+normalizes common Markdown before any send.
 Code blocks stay literal, every message still reads as plain text on older
 clients, and formatting never influences targets or permissions (ADR-0031).
 

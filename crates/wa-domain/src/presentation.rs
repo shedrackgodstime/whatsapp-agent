@@ -26,7 +26,7 @@ pub fn whatsapp_text(input: &str) -> String {
     for raw_line in normalized.split('\n') {
         let trimmed = raw_line.trim();
 
-        if trimmed.starts_with(FENCE) {
+        if is_fence_delimiter(trimmed) {
             in_fence = !in_fence;
             lines.push(FENCE.to_owned());
             blank_run = 0;
@@ -43,7 +43,8 @@ pub fn whatsapp_text(input: &str) -> String {
             continue;
         }
 
-        let line = convert_heading(raw_line);
+        let line = convert_list_marker(raw_line);
+        let line = convert_heading(&line);
         let line = convert_inline(&line);
         if line.trim().is_empty() {
             blank_run += 1;
@@ -70,6 +71,35 @@ fn is_horizontal_rule(line: &str) -> bool {
             || compact.chars().all(|ch| ch == '*'))
 }
 
+/// A fence delimiter has no closing backticks on the same line. This keeps a
+/// single-line span like ```code``` intact instead of opening a fake block.
+fn is_fence_delimiter(line: &str) -> bool {
+    line.starts_with(FENCE) && !line[FENCE.len()..].contains('`')
+}
+
+/// Normalize common copied list and quote forms into the markers WhatsApp
+/// renders. Indentation is preserved so the line still reads naturally.
+fn convert_list_marker(line: &str) -> String {
+    let trimmed = line.trim_start();
+    let indent_len = line.len() - trimmed.len();
+    let indent = &line[..indent_len];
+
+    if let Some(rest) = trimmed.strip_prefix("+ ") {
+        return format!("{indent}- {rest}");
+    }
+    if let Some(rest) = trimmed.strip_prefix("• ") {
+        return format!("{indent}- {rest}");
+    }
+    if let Some(rest) = trimmed.strip_prefix('>')
+        && !rest.is_empty()
+        && !rest.starts_with(' ')
+    {
+        return format!("{indent}> {rest}");
+    }
+
+    line.to_owned()
+}
+
 fn convert_heading(line: &str) -> String {
     let trimmed = line.trim_start();
     let indent_len = line.len() - trimmed.len();
@@ -84,6 +114,16 @@ fn convert_heading(line: &str) -> String {
     let Some(title) = after_hashes.strip_prefix(' ').map(str::trim) else {
         return line.to_owned();
     };
+    let mut title = title;
+    let without_hashes = title.trim_end_matches('#');
+    if without_hashes.len() < title.len()
+        && without_hashes
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+    {
+        title = without_hashes.trim_end();
+    }
     if title.is_empty() {
         return line.to_owned();
     }
@@ -161,28 +201,34 @@ fn find_backtick_run(text: &str, expected: usize) -> Option<usize> {
 fn convert_markdown(text: &str) -> String {
     let images = convert_links_with_prefix(text, "![");
     let links = convert_links_with_prefix(&images, "[");
-    let bold = replace_pairs(&links, "**", "*");
+    let triple_stars = replace_delimited(&links, "***", "*_", "_*");
+    let triple_underscores = replace_delimited(&triple_stars, "___", "*_", "_*");
+    let bold = replace_pairs(&triple_underscores, "**", "*");
     let underscore_bold = replace_pairs(&bold, "__", "*");
     replace_pairs(&underscore_bold, "~~", "~")
 }
 
 fn replace_pairs(text: &str, from: &str, to: &str) -> String {
+    replace_delimited(text, from, to, to)
+}
+
+fn replace_delimited(text: &str, marker: &str, open: &str, close: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
 
-    while let Some(start) = rest.find(from) {
+    while let Some(start) = rest.find(marker) {
         out.push_str(&rest[..start]);
-        let after_open = &rest[start + from.len()..];
-        if let Some(end) = after_open.find(from) {
+        let after_open = &rest[start + marker.len()..];
+        if let Some(end) = after_open.find(marker) {
             if end == 0 {
-                out.push_str(from);
+                out.push_str(marker);
                 rest = after_open;
                 continue;
             }
-            out.push_str(to);
+            out.push_str(open);
             out.push_str(&after_open[..end]);
-            out.push_str(to);
-            rest = &after_open[end + from.len()..];
+            out.push_str(close);
+            rest = &after_open[end + marker.len()..];
         } else {
             out.push_str(&rest[start..]);
             rest = "";
@@ -294,5 +340,37 @@ mod tests {
             whatsapp_text("unmatched ** and ~~ plus [label without close"),
             "unmatched ** and ~~ plus [label without close"
         );
+    }
+
+    #[test]
+    fn triple_emphasis_becomes_native_combination() {
+        assert_eq!(
+            whatsapp_text("***both*** and ___also___"),
+            "*_both_* and *_also_*"
+        );
+    }
+
+    #[test]
+    fn single_line_monospace_spans_are_not_mistaken_for_fences() {
+        assert_eq!(whatsapp_text("Use ```x``` here"), "Use ```x``` here");
+        assert_eq!(whatsapp_text("```code```"), "```code```");
+        assert_eq!(
+            whatsapp_text("```rust\nlet x = 1;\n```"),
+            "```\nlet x = 1;\n```"
+        );
+    }
+
+    #[test]
+    fn copied_lists_quotes_and_headings_are_normalized() {
+        assert_eq!(whatsapp_text("+ first\n• second"), "- first\n- second");
+        assert_eq!(whatsapp_text(">quote"), "> quote");
+        assert_eq!(whatsapp_text("## Photosynthesis ##"), "*Photosynthesis*");
+        assert_eq!(whatsapp_text("# C#"), "*C#*");
+    }
+
+    #[test]
+    fn presentation_is_idempotent() {
+        let once = whatsapp_text("## **Bold**\n***both***\n+ item\n>quote\n```rust\n**stay**\n```");
+        assert_eq!(whatsapp_text(&once), once);
     }
 }

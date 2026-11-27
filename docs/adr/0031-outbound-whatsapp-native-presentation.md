@@ -31,11 +31,13 @@ human-in-the-group requirement.
 ## Decision
 
 - `wa-domain` gains a pure `presentation::whatsapp_text` function. It converts
-  paired `**`/`__` to `*`, paired `~~` to `~`, Markdown headings to bold lines,
-  `[label](url)` and `![alt](url)` to `label: URL`, and fence language tags to
-  plain triple backticks. It preserves code spans and fenced blocks verbatim,
-  collapses long blank runs, removes horizontal-rule-only lines, and leaves
-  already-native WhatsApp markers alone.
+  paired `**`/`__` to `*`, paired `~~` to `~`, triple emphasis to `*_text_*`,
+  Markdown headings to bold lines, `[label](url)` and `![alt](url)` to
+  `label: URL`, `+`/`•` bullets and `>quote` to their native forms, and fence
+  language tags to plain triple backticks. It preserves code spans and fenced
+  blocks verbatim, keeps single-line triple-backtick spans intact, collapses
+  long blank runs, removes horizontal-rule-only lines, and leaves
+  already-native WhatsApp markers alone. Presentation is idempotent.
 - `wa-agent` applies that function through one `present()` helper at the send
   boundary. No outbound path can skip it: model turns, stored questions,
   `/audit`, `/tools`, `/reply`, `/search`, `/fetch`, `/ask`, `/complete`,
@@ -43,8 +45,11 @@ human-in-the-group requirement.
   the same presentation and length bound.
 - The trusted model prompt now requires WhatsApp-native syntax and explicitly
   forbids Markdown bold, double tildes, headings, tables, and labelled links.
-  The lesson prompt carries the same rule. Presentation is a safety net, not a
-  replacement for the prompt contract.
+  It also gives a small formatting discipline: bold only a short keyword or
+  verdict, list only real steps or options, number only ordered steps, quote
+  only quoted words, code only exact values, combine at most two markers, and
+  keep every message readable as plain text. The lesson prompt carries the same
+  rule. Presentation is a safety net, not a replacement for the prompt contract.
 - Deterministic reports are authored with native markers (`*AUDIT*`,
   `*Capabilities*`, `*TOOLS*`, `*Operator commands*`) so operator commands look
   deliberate without depending on the model.
@@ -63,6 +68,7 @@ human-in-the-group requirement.
 - The conversion is intentionally small and deterministic. It is not a full
   Markdown renderer; tables and complex nested markup remain out of scope and
   the prompt tells the model not to produce them.
-- Tests cover conversion, code preservation, native-marker idempotence,
-  deterministic report markers, and the agent send boundary. No test message
-  is sent to the live group; real traffic is observed only.
+- Tests cover conversion, code preservation, triple emphasis, copied list and
+  quote forms, native-marker idempotence, deterministic report markers, the
+  prompt discipline, and the agent send boundary. No test message is sent to
+  the live group; real traffic is observed only.

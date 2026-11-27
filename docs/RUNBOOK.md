@@ -150,12 +150,16 @@ three-backtick monospace blocks, one-backtick inline code, and line-leading
 `- `, `1. `, or `> ` for lists and quotes. Raw URLs auto-link; use
 `label: https://...` instead of `[label](url)`.
 
-The model prompt asks for that syntax directly. A pure domain converter catches
-common Markdown such as `**bold**`, `~~strike~~`, `# headings`, and labelled
-links, while preserving code spans and fenced blocks exactly. Deterministic
-reports use native markers too. Inbound group text is never rewritten and
-formatting never changes a target, approval, or permission. Rendering is
-best-effort across app versions, so messages remain readable as plain text.
+The model prompt asks for that syntax directly and limits use: bold only a short
+keyword or verdict, lists only real steps or options, numbers only ordered
+steps, quotes only quoted words, code only exact values, and at most two
+combined markers. A pure domain converter catches common Markdown such as
+`**bold**`, `~~strike~~`, `# headings`, labelled links, triple emphasis,
+`+`/`•` bullets, and `>quote`, while preserving code spans and fenced blocks
+exactly. Deterministic reports use native markers too. Inbound group text is
+never rewritten and formatting never changes a target, approval, or permission.
+Rendering is best-effort across app versions, so messages remain readable as
+plain text.
 
 ## Live transport
 
