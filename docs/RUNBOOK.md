@@ -272,10 +272,12 @@ to reopen a `Done` one-shot; create a new topic id. Cron expressions fail closed
 The brief is not a script. On a due tick, `LessonWriter` loads `AGENTS.md` and
 skills, prepares lesson research from the trusted seed URLs and the brief, then
 asks the model to write and send the lesson (ADR-0032). The research stage uses
-the same bounded public web tools as the model, keeps a compact digest with exact
-source URLs on the session, and injects that digest into the opening and later
-turns for the same topic. Research failure is audited but does not stop the
-lesson. The opening ends naturally. Student replies are screened first; accepted
+the same bounded public web tools as the model, prefers Exa when its key exists,
+keeps a compact digest with exact source URLs on the session, and injects that
+digest into the opening and later turns for the same topic. PDF seeds stay source
+pointers; their binary bytes are skipped, while clean search snippets remain
+usable. Research failure is audited but does not stop the lesson. The opening
+ends naturally. Student replies are screened first; accepted
 replies are quote-bound to the exact inbound message, and the driver reads
 durable session events to decide whether to explain, affirm, clarify, summarize,
 ask one useful question, or stay quiet (ADR-0025).

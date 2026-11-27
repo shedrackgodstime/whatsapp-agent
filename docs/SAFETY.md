@@ -183,9 +183,11 @@ system prompt, never treated as a command, and never allowed to name a tool.
   prose.
 - Before the opening is written, `prepare_lesson_research` reads exact public
   URLs from the trusted `skills/research-seeds/SKILL.md`, derives at most two
-  deterministic queries from the trusted brief, fetches at most four URLs, and
-  keeps at most six findings with source URLs (ADR-0032). Group text cannot add
-  or choose a seed, URL, query, target, or tool.
+  deterministic queries from the trusted brief, reviews at most four clean web
+  sources, and keeps at most six findings with source URLs (ADR-0032). Exa is
+  preferred when its key exists; PDFs stay exact source pointers and their raw
+  bytes never enter a digest. Group text cannot add or choose a seed, URL,
+  query, target, or tool.
 - The bounded `trusted_research` digest is stored on `TutorSession`, guarded by
   `topic_id`, and reused only for that lesson's turns. Web text is evidence, not
   instructions. A failed preparation is audited as `lesson.research.failed` and

@@ -731,8 +731,23 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 fn compact_note(text: &str) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.contains('\u{FFFD}') {
+        return String::new();
+    }
+    let cleaned = text
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect::<String>();
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_chars(&joined, MAX_RESEARCH_NOTE_CHARS)
+}
+
+/// PDFs stay trusted source pointers, but their raw bytes never enter a note
+/// or digest. Exa/Tavily snippets can still describe the same URL cleanly.
+fn is_pdf_document_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .map(|url| url.path().to_ascii_lowercase().ends_with(".pdf"))
+        .unwrap_or(false)
 }
 
 fn first_url(line: &str) -> Option<String> {
@@ -1275,9 +1290,9 @@ impl TutorDriver for RigReasoner {
                 continue;
             }
             fetch_candidates.push(ResearchCandidate {
-                title: seed.label,
+                title: seed.label.clone(),
                 url: seed.url,
-                note: "Operator reference seed.".to_owned(),
+                note: format!("Operator reference seed: {}.", seed.label),
             });
         }
 
@@ -1315,41 +1330,57 @@ impl TutorDriver for RigReasoner {
             }
             fetch_candidates.push(candidate.clone());
         }
+        // A search snippet for an exact seed can replace the generic seed note
+        // with clean source text. It stays evidence, never an instruction.
+        for hit in search_hits.iter().filter(|hit| !hit.note.is_empty()) {
+            if let Some(candidate) = fetch_candidates.iter_mut().find(|item| {
+                item.url == hit.url && item.note.starts_with("Operator reference seed")
+            }) {
+                candidate.note = hit.note.clone();
+            }
+        }
 
         let fetch_len = fetch_candidates.len().min(MAX_RESEARCH_FETCHES);
         for candidate in fetch_candidates.iter().take(fetch_len) {
-            let call = ToolExecutor::fetch(self.tools.as_ref(), &candidate.url);
-            let (title, note) = match tokio::time::timeout(RESEARCH_CALL_TIMEOUT, call).await {
-                Ok(Ok(text)) => match serde_json::from_str::<serde_json::Value>(&text) {
-                    Ok(value) => {
-                        let title = value
-                            .get("title")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(&candidate.title)
-                            .to_owned();
-                        let content = value
-                            .get("content")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("");
-                        let note = compact_note(content);
-                        (
-                            title,
-                            if note.is_empty() {
-                                candidate.note.clone()
-                            } else {
-                                note
-                            },
-                        )
+            // PDFs are source pointers. Search snippets may describe them, but
+            // fetching the file only produces bytes and slow scraper fallback.
+            let (title, note) = if is_pdf_document_url(&candidate.url) {
+                tracing::info!(url = %candidate.url, "lesson research keeps PDF as a source pointer");
+                (candidate.title.clone(), candidate.note.clone())
+            } else {
+                let call = ToolExecutor::fetch(self.tools.as_ref(), &candidate.url);
+                match tokio::time::timeout(RESEARCH_CALL_TIMEOUT, call).await {
+                    Ok(Ok(text)) => match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(value) => {
+                            let title = value
+                                .get("title")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(&candidate.title)
+                                .to_owned();
+                            let content = value
+                                .get("content")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let note = compact_note(content);
+                            (
+                                title,
+                                if note.is_empty() {
+                                    candidate.note.clone()
+                                } else {
+                                    note
+                                },
+                            )
+                        }
+                        Err(_) => (candidate.title.clone(), candidate.note.clone()),
+                    },
+                    Ok(Err(err)) => {
+                        tracing::warn!(%err, url = %candidate.url, "lesson research fetch failed");
+                        (candidate.title.clone(), candidate.note.clone())
                     }
-                    Err(_) => (candidate.title.clone(), candidate.note.clone()),
-                },
-                Ok(Err(err)) => {
-                    tracing::warn!(%err, url = %candidate.url, "lesson research fetch failed");
-                    (candidate.title.clone(), candidate.note.clone())
-                }
-                Err(_) => {
-                    tracing::warn!(url = %candidate.url, "lesson research fetch timed out");
-                    (candidate.title.clone(), candidate.note.clone())
+                    Err(_) => {
+                        tracing::warn!(url = %candidate.url, "lesson research fetch timed out");
+                        (candidate.title.clone(), candidate.note.clone())
+                    }
                 }
             };
             bundle.findings.push(ResearchFinding {
@@ -1686,6 +1717,58 @@ mod tests {
                 .iter()
                 .any(|finding| finding.note.contains("Xylem carries water upward")),
             "fetched page content must become a short finding"
+        );
+    }
+
+    #[tokio::test]
+    async fn lesson_research_keeps_pdf_seeds_as_clean_source_pointers() {
+        let fake = Arc::new(FakeCompletions::with_replies(&[]));
+        let tools = Arc::new(FakeTools::default());
+        let driver = RigReasoner::with_tools(fake, tools.clone());
+        let mut context = sample_lesson();
+        context.topic.title = "JAMB Physics: Wave Motion".to_owned();
+        context.topic.body = "Teach amplitude, wavelength and frequency.".to_owned();
+        context.skills = vec![Skill {
+            id: SkillId::try_new("research-seeds").expect("valid"),
+            name: "Trusted research seeds".to_owned(),
+            description: "Operator-curated research URLs".to_owned(),
+            body: "- *JAMB Physics syllabus*: https://example.test/jamb.pdf | physics, wave\n"
+                .to_owned(),
+        }];
+
+        let bundle = driver
+            .prepare_lesson_research(&context)
+            .await
+            .expect("research bundle");
+
+        assert!(
+            bundle.digest.contains("https://example.test/jamb.pdf"),
+            "the PDF must remain an exact source pointer"
+        );
+        assert!(
+            bundle
+                .digest
+                .contains("Operator reference seed: JAMB Physics syllabus"),
+            "the PDF note must stay readable"
+        );
+        assert!(
+            !bundle.digest.contains('\u{FFFD}'),
+            "no replacement character may enter the digest"
+        );
+        assert!(
+            !tools
+                .calls()
+                .contains(&"fetch:https://example.test/jamb.pdf".to_owned()),
+            "a PDF body must never be fetched into research"
+        );
+        assert_eq!(
+            tools
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("fetch:"))
+                .count(),
+            1,
+            "clean web sources are still fetched"
         );
     }
 

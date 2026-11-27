@@ -67,3 +67,17 @@ home for operator-curated seeds.
   selection, ignoring irrelevant seeds, fetched notes becoming findings, and the
   digest reaching both prompts. Live verification observes real group traffic;
   no test message is sent.
+
+### Revision — 2026-11-27
+
+The first live digest showed why readable text must be enforced at the tool
+boundary: a JAMB syllabus PDF produced binary bytes, and another PDF timed out
+in scraper fallback. Research now prefers Exa when its key exists, matching the
+operator's OpenCode web-search setup. PDF URLs remain exact trusted pointers;
+their bodies are never fetched into a finding. A clean search snippet for the
+same URL may replace the operator label as the note. `fetch_url` also discards
+binary, replacement-character, and failed-extraction bodies, so neither model
+research nor the pre-lesson digest can paste them into a prompt. The Biology
+seed's overly broad `transport` tag became `plant transport`, preventing wave
+motion from selecting it. These are bounded refinements of the same design, not
+a second research pipeline.

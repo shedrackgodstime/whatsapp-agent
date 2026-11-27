@@ -1,9 +1,11 @@
 //! Web research tools for the model loop.
 //!
 //! Two tools are exposed to the model: `web_search` and `fetch_url`. The
-//! implementation prefers an API provider when its key exists (Tavily, then
-//! Exa), and falls back to the keyless DuckDuckGo/Bing/SearXNG search and
-//! readable-page extraction from `rust-websearch`.
+//! implementation prefers an API provider when its key exists (Exa, then
+//! Tavily), and falls back to the keyless DuckDuckGo/Bing/SearXNG search and
+//! readable-page extraction from `rust-websearch`. `fetch_url` only returns
+//! readable text; binary/PDF-like bodies are reported as skipped, not pasted
+//! into a prompt or a lesson digest.
 //!
 //! This module is deliberately below the domain: the model chooses a query or
 //! a URL, never a chat, a recipient, or an approval. `fetch_url` refuses
@@ -243,11 +245,11 @@ impl ToolExecutor for WebTools {
         if query.is_empty() {
             return Err("search query is empty".to_owned());
         }
-        if let Some(key) = &self.tavily_key {
-            return self.tavily_search(key, query, max_results).await;
-        }
         if let Some(key) = &self.exa_key {
             return self.exa_search(key, query, max_results).await;
+        }
+        if let Some(key) = &self.tavily_key {
+            return self.tavily_search(key, query, max_results).await;
         }
         self.keyless_search(query, max_results).await
     }
@@ -264,12 +266,18 @@ impl ToolExecutor for WebTools {
         let page = rust_websearch::fetch_page(url.as_str(), &config)
             .await
             .map_err(|err| format!("could not read {url}: {err}"))?;
-        Ok(serde_json::json!({
+        let content = readable_text(&page.content)
+            .map(|text| truncate(&text, MAX_PAGE_CHARS))
+            .unwrap_or_default();
+        let mut result = serde_json::json!({
             "url": page.final_url,
             "title": page.title,
-            "content": truncate(&page.content, MAX_PAGE_CHARS),
-        })
-        .to_string())
+            "content": content,
+        });
+        if result["content"].as_str().is_none_or(str::is_empty) {
+            result["skipped"] = serde_json::json!("binary or unreadable body ignored");
+        }
+        Ok(result.to_string())
     }
 }
 
@@ -280,6 +288,33 @@ fn truncate(text: &str, limit: usize) -> String {
     let mut out: String = text.chars().take(limit).collect();
     out.push('…');
     out
+}
+
+/// Keeps real page prose out of prompts while discarding PDF bytes and scraper
+/// error strings. The check is conservative: one replacement character is
+/// enough to skip a body, because clean search snippets remain available.
+fn readable_text(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.is_empty()
+        || text.starts_with("Content extraction failed")
+        || text.contains('\0')
+        || text.contains('\u{FFFD}')
+    {
+        return None;
+    }
+    let chars = text.chars().collect::<Vec<_>>();
+    let controls = chars
+        .iter()
+        .filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        .count();
+    let printable = chars
+        .iter()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .count();
+    if controls * 20 > chars.len() || printable * 2 < chars.len() {
+        return None;
+    }
+    Some(text.to_owned())
 }
 
 fn format_search(
@@ -392,5 +427,24 @@ mod tests {
     #[tokio::test]
     async fn public_literal_addresses_are_allowed() {
         assert!(ensure_public_url("https://1.1.1.1/").await.is_ok());
+    }
+
+    #[test]
+    fn readable_page_text_is_kept() {
+        assert_eq!(
+            readable_text("  Waves transport energy.  ").as_deref(),
+            Some("Waves transport energy.")
+        );
+    }
+
+    #[test]
+    fn binary_and_failed_page_bodies_are_discarded() {
+        for body in [
+            "6p\u{0}p\u{FFFD}.颴&",
+            "Content extraction failed: no suitable content block found.",
+            "\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}",
+        ] {
+            assert!(readable_text(body).is_none(), "{body:?} must be skipped");
+        }
     }
 }
