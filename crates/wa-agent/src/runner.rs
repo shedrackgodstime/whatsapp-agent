@@ -280,7 +280,7 @@ impl Agent {
         ));
         let search_query = operator_tool_intent(&inbound, &settings)
             .map(|intent| match intent {
-                OperatorToolIntent::Search { query } => query,
+                OperatorToolIntent::Search { query } => with_topic_context(query, topic.as_ref()),
             })
             .or_else(|| {
                 (is_control_sender(&inbound, &settings) && is_search_confirmation(&inbound.text))
@@ -1512,13 +1512,11 @@ fn compact_fetch_report(url: &str, raw: &str) -> String {
 }
 
 fn is_search_confirmation(text: &str) -> bool {
-    let lowered = text
-        .trim()
-        .to_ascii_lowercase()
-        .trim_end_matches(['.', '!', '?'])
-        .to_owned();
+    let collapsed = text.trim().to_ascii_lowercase().replace(',', " ");
+    let lowered = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lowered = lowered.trim_end_matches(['.', '!', '?']);
     matches!(
-        lowered.as_str(),
+        lowered,
         "yes"
             | "y"
             | "pls do"
@@ -1526,12 +1524,34 @@ fn is_search_confirmation(text: &str) -> bool {
             | "do it"
             | "do that"
             | "go ahead"
+            | "yes go ahead"
+            | "go on"
+            | "yes go on"
+            | "ok go on"
+            | "okay go on"
+            | "please go on"
+            | "pls go on"
+            | "sure go on"
             | "ok do"
             | "okay do"
             | "sure do"
             | "yes please"
             | "yes pls"
     )
+}
+
+fn with_topic_context(query: String, topic: Option<&Topic>) -> String {
+    let lowered = query.to_ascii_lowercase();
+    let generic = lowered.starts_with("question")
+        || lowered.starts_with("practice question")
+        || lowered.starts_with("past question");
+    if let (true, Some(topic)) = (generic, topic) {
+        return format!("{query} ({})", topic.title)
+            .chars()
+            .take(CHAT_TOOL_ARG_MAX_CHARS)
+            .collect();
+    }
+    query
 }
 
 fn confirmation_search_query(events: &[SessionEvent], topic: Option<&Topic>) -> Option<String> {
@@ -1661,6 +1681,14 @@ mod tests {
         let query = confirmation_search_query(&events, Some(&topic)).expect("query");
         assert!(query.contains("practice questions online for wave motion concepts"));
         assert!(query.contains("JAMB Physics: Wave Motion"));
+        assert!(is_search_confirmation("Yes, go on"));
+        assert!(is_search_confirmation("go on"));
+        assert!(!is_search_confirmation("go on forever"));
+        let contextual = with_topic_context(
+            "question, and then ask me the question".to_owned(),
+            Some(&topic),
+        );
+        assert!(contextual.contains("JAMB Physics: Wave Motion"));
     }
 
     #[test]

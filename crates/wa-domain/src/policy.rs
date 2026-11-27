@@ -164,10 +164,12 @@ pub fn operator_tool_intent(inbound: &Inbound, settings: &Settings) -> Option<Op
         "web search for ",
         "web search ",
         "search for ",
+        "seach for ",
         "look up ",
         "find online ",
         "google ",
         "search ",
+        "seach ",
     ];
     let mut query = verbs
         .iter()
@@ -696,6 +698,16 @@ mod tests {
             operator_tool_intent(&operator, &settings),
             Some(OperatorToolIntent::Search {
                 query: "jamb past questions".to_owned()
+            })
+        );
+        let typo = inbound_from(
+            "Seach for a question, and then ask me the question",
+            "2348106356842@s.whatsapp.net",
+        );
+        assert_eq!(
+            operator_tool_intent(&typo, &settings),
+            Some(OperatorToolIntent::Search {
+                query: "question, and then ask me the question".to_owned()
             })
         );
         let student = inbound_from(
