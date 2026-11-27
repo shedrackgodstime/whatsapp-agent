@@ -121,11 +121,10 @@ say so explicitly.
   research may use `web_search`/`fetch_url`; there is no shell tool in WhatsApp
   (ADR-0029).
 - Executable operator tool commands: sender-bound `/reply`, `/search`, `/fetch`,
-  `/react`, `/ask`, `/complete`, and `/moderate` now run the real safe tools
-  before the model, with content-only payloads, current-message target binding,
-  bounded research through `TutorDriver::run_research`, approval-only revoke and
-  remove, and specific `control.*` audit facts. The trusted prompt also tells the
-  model to call those tools for natural operator requests instead of refusing
+  `/react`, `/ask`, `/complete`, and `/moderate` run the real safe tools before
+  the model, with content-only payloads, current-message target binding, bounded
+  research through `TutorDriver::run_research`, approval-only revoke and remove,
+  and specific `control.*` audit facts. Natural chat does not execute tools
   (ADR-0030).
 - Outbound WhatsApp-native presentation: a pure converter normalizes model and
   deterministic Markdown to WhatsApp markers before every send, preserves code,
@@ -153,6 +152,9 @@ say so explicitly.
   and is never sourced from group text.
 
 ### Changed
+- Ordinary chat, including the operator's, stays group data: the tutor owns the
+  lesson and chooses its own tools. Only exact slash commands execute before the
+  model (ADR-0029, ADR-0030).
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a
   restrictive umask while keeping config readable and `var/` writable.
 - Live transport validation requires linked-device exclusivity: a copied session
@@ -179,6 +181,9 @@ say so explicitly.
   verified chat (ADR-0027).
 
 ### Removed
+- Natural-language operator tool intent and search-confirmation parsing. Debug
+  phrases such as “ask me the question” and “go on” are never control-plane
+  grammar.
 - `LessonState`, `LessonPhase`, `StudentTurn`, `DecisionContext`, `Decision`,
   `Reasoner::decide`, `classify_student_turn`, `trusted_next_question`, and
   `last_question()` are gone. Old `lesson_state` rows are ignored rather than

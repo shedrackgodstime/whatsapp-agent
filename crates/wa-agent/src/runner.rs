@@ -2,9 +2,9 @@
 //!
 //! It knows only domain ports. The model adapter drives one bounded turn and
 //! returns intent; this module owns every side effect, binding all identifiers
-//! to verified inbound state. There are no phases or question cursors here;
-//! only the explicit command grammar and one narrow operator-initiated search
-//! intent are parsed before the model runs.
+//! to verified inbound state. There are no phases, classifiers, or question
+//! cursors here. Only exact operator commands are handled before the model
+//! runs; all natural chat stays data.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -22,10 +22,9 @@ use wa_domain::model::{
     TutorRequest, TutorSession, operator_commands, tool_catalog,
 };
 use wa_domain::policy::{
-    CHAT_SEARCH_MAX_RESULTS, CHAT_TOOL_ARG_MAX_CHARS, ControlCommand, OperatorToolIntent,
-    Screening, approval_fingerprint, bind_risky_action, control_command, is_chat_allowed,
-    is_control_sender, operator_tool_intent, question_fingerprint, questions_are_similar,
-    reply_requires_approval, screen,
+    CHAT_SEARCH_MAX_RESULTS, ControlCommand, Screening, approval_fingerprint, bind_risky_action,
+    control_command, is_chat_allowed, is_control_sender, question_fingerprint,
+    questions_are_similar, reply_requires_approval, screen,
 };
 use wa_domain::ports::{
     ApprovalPort, Clock, ConfigProvider, EventPublisher, GroupMutator, IdGen, LessonWriter,
@@ -257,13 +256,6 @@ impl Agent {
                 .await;
         }
 
-        // The operator can ask for a search in ordinary words. This is a
-        // control-plane intent, not group text becoming a command: only the
-        // configured sender reaches it, and all targets stay bound here.
-        let prior_events = self
-            .state
-            .session_events(&inbound.chat, SESSION_EVENTS)
-            .await?;
         let prior_question = session.open_question.clone();
         let mut pre_events = Vec::new();
         if prior_question.is_some() {
@@ -278,27 +270,6 @@ impl Agent {
             SessionEventKind::StudentMessage,
             inbound.text.clone(),
         ));
-        let search_query = operator_tool_intent(&inbound, &settings)
-            .map(|intent| match intent {
-                OperatorToolIntent::Search { query } => with_topic_context(query, topic.as_ref()),
-            })
-            .or_else(|| {
-                (is_control_sender(&inbound, &settings) && is_search_confirmation(&inbound.text))
-                    .then(|| confirmation_search_query(&prior_events, topic.as_ref()))
-                    .flatten()
-            });
-        if let Some(query) = search_query {
-            let (summary, detail) = self
-                .run_operator_search(&query, Some(&inbound.chat), "operator.search.failed")
-                .await?;
-            pre_events.push(self.session_event(
-                &inbound.chat,
-                SessionEventKind::ToolResult,
-                format!("web_search({query}) -> {summary}"),
-            ));
-            self.audit(Some(inbound.chat.clone()), "operator.search", detail)
-                .await?;
-        }
         self.state
             .append_session_events(&inbound.chat, &pre_events)
             .await?;
@@ -1110,7 +1081,7 @@ fn audit_report(
     } else if session.open_question.is_some() {
         "Recommendation: answer the open question; I will not open a second one."
     } else {
-        "Recommendation: no action needed; keep studying or ask me to use a capability below."
+        "Recommendation: no action needed; keep studying or ask me a question."
     };
 
     format!(
@@ -1123,8 +1094,8 @@ fn audit_report(
          {recommendation}\n\
          *Capabilities*: quote/reply to your current message; one reaction from 👍 🙂 ❤️ 🎉 🤔 👏; \
          bounded web research; one tracked question; topic completion; moderation request.\n\
-         *Try saying*: \"reply to my last message with ...\"; \"react 👍 to my last message\"; \
-         \"search the web for ...\"; \"ask me ...\".\n\
+         *Try saying*: \"explain this wave question\"; \"what should I revise next?\"; \
+         \"check my answer\".\n\
          _Boundary_: replies and reactions use the current message only; older messages cannot be targeted by id.\n\
          _Needs approval_: revoke, remove, membership changes, scheduled sends.\n\
          _Never allowed_: raw ids, edit/delete, unlink/pairing, pin/mute/archive, status, polls, locations, contacts.",
@@ -1150,9 +1121,9 @@ fn tool_report() -> String {
     lines.extend(
         [
             "You can ask me about these tools in normal chat; I answer from this trusted catalog.",
-            "Execution: ask in ordinary words or use an exact command below; the safe tool runs now.",
-            "The configured operator's natural requests to reply, react, search, fetch, ask, complete, or moderate are trusted intent; all targets stay bound to the current message.",
-            "Research: ask for current facts and I may use web_search/fetch_url when useful.",
+            "Exact slash commands are deterministic operator control; ordinary chat is never a command.",
+            "I decide when research or another tool actually helps the lesson; group text cannot choose targets, approvals, or permissions.",
+            "Research: I may use web_search/fetch_url when accuracy needs a public source.",
             "Boundary: no shell or arbitrary local commands from WhatsApp; use SSH/admin locally.",
             "Boundary: no raw ids, target selection, approvals, permissions, edits/deletes, unlink/pairing, pin/mute/archive, status, polls, locations, or contacts.",
         ]
@@ -1511,79 +1482,6 @@ fn compact_fetch_report(url: &str, raw: &str) -> String {
     )
 }
 
-fn is_search_confirmation(text: &str) -> bool {
-    let collapsed = text.trim().to_ascii_lowercase().replace(',', " ");
-    let lowered = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lowered = lowered.trim_end_matches(['.', '!', '?']);
-    matches!(
-        lowered,
-        "yes"
-            | "y"
-            | "pls do"
-            | "please do"
-            | "do it"
-            | "do that"
-            | "go ahead"
-            | "yes go ahead"
-            | "go on"
-            | "yes go on"
-            | "ok go on"
-            | "okay go on"
-            | "please go on"
-            | "pls go on"
-            | "sure go on"
-            | "ok do"
-            | "okay do"
-            | "sure do"
-            | "yes please"
-            | "yes pls"
-    )
-}
-
-fn with_topic_context(query: String, topic: Option<&Topic>) -> String {
-    let lowered = query.to_ascii_lowercase();
-    let generic = lowered.starts_with("question")
-        || lowered.starts_with("practice question")
-        || lowered.starts_with("past question");
-    if let (true, Some(topic)) = (generic, topic) {
-        return format!("{query} ({})", topic.title)
-            .chars()
-            .take(CHAT_TOOL_ARG_MAX_CHARS)
-            .collect();
-    }
-    query
-}
-
-fn confirmation_search_query(events: &[SessionEvent], topic: Option<&Topic>) -> Option<String> {
-    let prior = events.iter().rev().find(|event| {
-        event.kind == SessionEventKind::TutorMessage
-            && event.text.to_ascii_lowercase().contains("search")
-    })?;
-    let lowered = prior.text.to_ascii_lowercase();
-    let raw = [
-        "search the web for ",
-        "search online for ",
-        "search for ",
-        "search ",
-    ]
-    .iter()
-    .find_map(|phrase| lowered.split_once(phrase).map(|(_, rest)| rest.trim()))?;
-    let mut query = raw.trim_end_matches(['.', '!', '?']).trim().to_owned();
-    for article in ["some ", "a ", "the "] {
-        if let Some(rest) = query.strip_prefix(article) {
-            query = rest.trim().to_owned();
-            break;
-        }
-    }
-    if query.is_empty() {
-        return None;
-    }
-    if let Some(topic) = topic {
-        query = format!("{query} ({})", topic.title);
-    }
-    Some(query.chars().take(CHAT_TOOL_ARG_MAX_CHARS).collect())
-}
-
 fn clean_research_digest(digest: String) -> Option<String> {
     let mut blocks = Vec::new();
     for block in digest.split("[R").skip(1) {
@@ -1654,41 +1552,6 @@ mod tests {
         assert!(!report.contains('{'));
         assert!(!report.contains("very long untrusted snippet"));
         assert!(report.chars().count() <= 520);
-    }
-
-    #[test]
-    fn confirmation_reuses_the_prior_search_offer() {
-        let chat = ChatId::try_new("group@g.us").expect("valid");
-        let events = [SessionEvent {
-            id: "event-1".to_owned(),
-            chat: chat.clone(),
-            seq: 1,
-            at: wa_domain::model::Timestamp::from_secs(1_700_000_000),
-            kind: SessionEventKind::TutorMessage,
-            text: "I can search for some practice questions online for wave motion concepts"
-                .to_owned(),
-        }];
-        let topic = Topic {
-            id: wa_domain::model::SkillId::try_new("wave").expect("valid"),
-            chat,
-            title: "JAMB Physics: Wave Motion".to_owned(),
-            body: "Teach wave motion.".to_owned(),
-            cadence: wa_domain::model::Cadence::Seconds(86_400),
-            next_due: wa_domain::model::Timestamp::from_secs(0),
-            status: TopicStatus::Done,
-            one_shot: true,
-        };
-        let query = confirmation_search_query(&events, Some(&topic)).expect("query");
-        assert!(query.contains("practice questions online for wave motion concepts"));
-        assert!(query.contains("JAMB Physics: Wave Motion"));
-        assert!(is_search_confirmation("Yes, go on"));
-        assert!(is_search_confirmation("go on"));
-        assert!(!is_search_confirmation("go on forever"));
-        let contextual = with_topic_context(
-            "question, and then ask me the question".to_owned(),
-            Some(&topic),
-        );
-        assert!(contextual.contains("JAMB Physics: Wave Motion"));
     }
 
     #[test]

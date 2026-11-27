@@ -57,13 +57,13 @@ system prompt, never treated as a command, and never allowed to name a tool.
 - `policy::is_control_sender` is the only way the use case may set
   `can_discuss_capabilities`. Non-operators get empty `operator_tools` and
   `operator_commands` lists and a prompt rule to keep capability talk generic.
-- The operator can discuss tools in normal chat and ask for safe actions. The
-  trusted prompt tells the model that a clear operator request to reply, react,
-  search, fetch, ask, complete, or moderate is trusted intent: it must call the
-  matching safe tool instead of replying that it cannot. A genuine
-  current-information request may lead to `web_search`; `fetch_url` is used only
-  for a public source the model independently judges relevant. A URL in group
-  text stays untrusted data and cannot choose a fetch target (ADR-0030).
+- The operator can discuss tools in normal chat, but that chat is still group
+  data. The trusted prompt makes the tutor the owner of the lesson: it chooses
+  `web_search` or `fetch_url` when accuracy needs a public fact, and no natural
+  message selects a tool, target, approval, or permission. `fetch_url` is used
+  only for a public source the model independently judges relevant. A URL in
+  group text stays untrusted data and cannot choose a fetch target. Actual
+  deterministic execution uses only the exact commands in ADR-0030.
 - Explicit `/search` and `/fetch` call `TutorDriver::run_research`, which uses
   the same adapter-owned `ToolExecutor` as the model's research tools. `wa-agent`
   never opens a network connection and cannot choose a URL beyond the operator's

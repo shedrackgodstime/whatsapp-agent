@@ -99,17 +99,16 @@ example phrasings, operator commands, and boundaries. It is quote-bound to that
 message and audited as `control.tools`; the model is bypassed and cannot rewrite
 or suppress it. Unauthorized or malformed forms are ordinary chat (ADR-0029).
 
-In normal chat, the same sender can ask “what tools do you have?” or “search the
-web for current JAMB syllabus topics”. The driver receives
-`can_discuss_capabilities: true` and the same catalog in trusted context. A
-clear ordinary request to reply, react, search, fetch, ask, complete, or moderate
-is trusted intent: the model calls the matching safe tool instead of claiming it
-cannot. Other senders get a generic capability answer with no internal tool
-names. Natural research may use `web_search`; `fetch_url` is limited to a public
-source the model judges relevant. A pasted URL is never trusted just because it
-was pasted. Shell, SSH, raw ids, approvals, permissions, unlink/pairing, and
-destructive actions are not available from WhatsApp. Observe real traffic; do
-not send a probe message.
+In normal chat, the same sender can ask “what tools do you have?”. The driver
+receives `can_discuss_capabilities: true` and the same catalog in trusted
+context. That chat is still group data: it does not choose a tool, target, or
+next move. The tutor decides when `web_search` or `fetch_url` helps accuracy;
+`fetch_url` is limited to a public source the model independently judges
+relevant. A pasted URL is never trusted just because it was pasted. Actual
+deterministic execution uses the exact commands below. Other senders get a
+generic capability answer with no internal tool names. Shell, SSH, raw ids,
+approvals, permissions, unlink/pairing, and destructive actions are not available
+from WhatsApp. Observe real traffic; do not send a probe message.
 
 ### Executable tool commands
 

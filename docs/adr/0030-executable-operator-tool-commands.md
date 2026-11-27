@@ -1,6 +1,6 @@
 # 0030 — Executable operator tool commands
 
-- Status: Accepted (response presentation refined by [0031](0031-outbound-whatsapp-native-presentation.md))
+- Status: Accepted (clarified 2026-11-27: natural-language intent removed; presentation refined by [0031](0031-outbound-whatsapp-native-presentation.md))
 - Date: 2026-11-27
 - Builds on: [0025](0025-tutor-session-driver.md), [0027](0027-whatsapp-capability-projection.md), [0028](0028-deterministic-chat-audit.md), [0029](0029-capability-conversation.md)
 
@@ -42,12 +42,11 @@ gate.
   reaction to the current message. A question is stored only after its reply was
   delivered; revoke/remove create fingerprint-bound pending approvals and never
   execute a destructive bridge call from chat.
-- The trusted prompt tells the model that, for the configured operator, a
-  natural request to reply, react, search, fetch, ask, complete, or moderate is
-  trusted intent for the matching safe tool. The model must call that tool
-  instead of claiming it cannot. Exact slash forms are handled by the runtime
-  before the prompt runs. Non-operators get generic capability talk and no
-  operator command list.
+- The trusted prompt tells the model that every natural message, including the
+  operator's, is group data and never a command. The tutor owns the lesson and
+  uses typed tools from its own teaching judgment. Only exact slash forms are
+  handled by the runtime before the prompt runs. Non-operators get generic
+  capability talk and no operator command list.
 - Every successful command writes a specific audit kind (`control.reply`,
   `control.react`, `control.search`, `control.fetch`, `control.ask`,
   `control.complete`, `control.moderation`) plus the normal send/reaction/approval

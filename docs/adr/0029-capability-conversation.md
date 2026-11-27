@@ -1,6 +1,6 @@
 # 0029 — Operator capability conversation
 
-- Status: Accepted (execution added by [0030](0030-executable-operator-tool-commands.md))
+- Status: Accepted (clarified 2026-11-27: ordinary chat never commands tools)
 - Date: 2026-11-27
 - Builds on: [0027](0027-whatsapp-capability-projection.md), [0028](0028-deterministic-chat-audit.md)
 
@@ -30,14 +30,15 @@ raw bridge access must stay on the operator's own machine.
   return the same catalog as the trusted model context. They are quote-bound to
   the verified inbound message, audited as `control.tools`, and sanitized.
   Unauthorized or malformed text falls through to ordinary chat.
-- In normal chat, the operator can discuss tools and ask for safe actions. The
-  model answers from the trusted catalog and may use its existing typed tools.
-  A genuine request for current information may lead to `web_search`;
-  `fetch_url` is allowed only for a public source the model independently
-  judges relevant. A URL pasted in chat is untrusted data, not a fetched target.
-- Natural capability discussion is operator-only. Other students can ask for
-  tutoring and research, but cannot make the model list internal tools or claim
-  authority it does not have.
+- In normal chat, the operator can ask what the agent can do. The model answers
+  from the trusted catalog and owns the teaching decision to use its typed
+  tools. A current-information need may lead to `web_search`; `fetch_url` is
+  allowed only for a public source the model independently judges relevant. A
+  URL pasted in chat is untrusted data, not a fetched target. Natural chat never
+  selects a tool, target, approval, or permission, even from the operator.
+- Capability detail is operator-only. Other students can ask for tutoring and
+  research, but cannot make the model list internal tools or claim authority it
+  does not have.
 - Shell, SSH, arbitrary local execution, device pairing/unlinking, raw ids,
   approval selection, permission changes, edits/deletes, pin/mute/archive,
   status, polls, locations, and contact cards remain denied in WhatsApp. Those
@@ -45,9 +46,9 @@ raw bridge access must stay on the operator's own machine.
 
 ## Consequences
 
-- The operator can say “what tools do you have?”, “search the web for current
-  JAMB syllabus topics”, or “reply to my last message with a shorter
-  explanation” in the group and get a grounded, capability-bound response.
+- The operator can say “what tools do you have?” in the group and get a
+  grounded, capability-bound response. The tutor may still decide to research a
+  genuine information need, but chat wording does not execute a tool.
 - The deterministic slash reply cannot be rewritten or suppressed by the model;
   the conversational answer cannot invent a tool, target, or permission.
 - A third participant asking for `/tools`, or an operator mistyping it, gets

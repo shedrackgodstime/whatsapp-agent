@@ -1039,7 +1039,7 @@ async fn authorized_chat_audit_is_deterministic_quote_bound_and_sanitized() {
     assert!(report.starts_with("*AUDIT* — deterministic status"));
     assert!(report.contains("*Capabilities*"));
     assert!(report.contains("*Try saying*"));
-    assert!(report.contains("react 👍 to my last message"));
+    assert!(report.contains("check my answer"));
     assert!(report.chars().count() < 4000);
     assert!(!report.contains("secret-job"));
     assert!(!report.contains("id-secret"));
@@ -1277,7 +1277,7 @@ async fn operator_search_command_runs_the_research_tool_and_reports_the_result()
 }
 
 #[tokio::test]
-async fn student_confirmation_cannot_run_an_operator_search() {
+async fn group_text_never_triggers_research() {
     let driver = ScriptedDriver::reply("Let me explain wave speed instead.")
         .with_research_reply("JAMB syllabus: xylem carries water upward.");
     let research = driver.research_calls();
@@ -1299,18 +1299,27 @@ async fn student_confirmation_cannot_run_an_operator_search() {
         .await
         .expect("seed prior offer");
 
-    agent
-        .handle(inbound_from(
+    for (text, id, sender) in [
+        (
             "Pls do",
             "student-confirmation",
             "2349122627494@s.whatsapp.net",
-        ))
-        .await
-        .expect("student confirmation is ordinary chat");
+        ),
+        (
+            "Yes, go on",
+            "operator-confirmation",
+            "2348106356842@s.whatsapp.net",
+        ),
+    ] {
+        agent
+            .handle(inbound_from(text, id, sender))
+            .await
+            .expect("group text is ordinary chat");
+    }
 
     assert!(
         research.lock().expect("test mutex").is_empty(),
-        "group text must never trigger research"
+        "group text, including the operator's, must never trigger research"
     );
 }
 
