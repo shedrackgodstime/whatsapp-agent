@@ -136,6 +136,8 @@ say so explicitly.
   hashes, single-line triple-backtick spans, and idempotence. Formatting is now
   explicitly limited to short keywords, real steps or options, ordered numbers,
   quoted words, and exact values (ADR-0031).
+- RUNBOOK now shows how to add an operator style skill from SSH examples, and
+  the trusted instructions no longer conflict with WhatsApp-native formatting.
 
 ### Changed
 - systemd unit hardens the service with `PrivateDevices`, `ProtectHome`, and a

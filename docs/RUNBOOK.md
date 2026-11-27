@@ -224,6 +224,31 @@ subject reference, not commands from group text. A malformed `SKILL.md`
 frontmatter rejects that turn, so validate edits before saving on a busy service
 (ADR-0018).
 
+To teach it your own patterns, add a skill file over SSH. For example,
+`config/skills/our-style/SKILL.md`:
+
+```markdown
+---
+id: our-style
+name: Our teaching style
+description: Operator examples for tone, length, and question style.
+---
+
+# Our teaching style
+
+Explain the idea in two or three short lines, then give one exam trap.
+Affirm a correct answer before adding the missing detail.
+Use one short question only when the answer changes the next explanation.
+
+Good: *Key point*: xylem is dead and moves water upward. Phloem is living and
+moves food both ways. Exam trap: do not call xylem "food transport".
+Bad: Here is a detailed lecture with ten bullets and three questions.
+```
+
+Keep the whole file under 8,000 characters. At most 8 instruction files are
+sent, including `AGENTS.md`. Save the file and the next turn uses it; do not put
+style rules in group chat, because group text is data.
+
 The lesson plan lives in `config/topics.json` (schema v1). Each row binds one
 lesson to one destination `chat` with a `brief` and either RFC 3339
 `scheduled_for` or a legacy epoch `next_due`. Dated rows default to one-shot:

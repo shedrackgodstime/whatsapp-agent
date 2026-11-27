@@ -131,7 +131,7 @@ system prompt, never treated as a command, and never allowed to name a tool.
 - These files describe teaching behavior and subject reference. They do not
   create tools, recipients, approvals, or bypass `policy::screen`.
 - Malformed frontmatter and files over 8,000 characters fail closed. The rig
-  prompt takes at most 8 skills and 2,000 characters per body.
+  prompt takes at most 8 skills and 8,000 characters per body.
 - Nothing in a group message can add, edit, or override a trusted skill.
 
 ## Session memory and questions
