@@ -7,6 +7,10 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0034 clarifies kill-switch dependency: `shadow` is side-effect-free and may
+  run ahead, `active` requires all earlier phases `active`, and rollback cascades
+  every later phase to `legacy`. It resolves a contradiction between contract
+  §14 and the Phase 7 rollout order before implementation.
 - Written observation-action redesign contract in `docs/redesign/` (including
   normative type/trust/policy schemas) and ADR-0033. It defines typed perception
   from whatsrust, typed memory, one authority-led tutor action union,

@@ -733,11 +733,14 @@ Rules:
   reason, and resulting cascade.
 - `legacy` runs the current path. `shadow` computes typed artifacts with no side
   effects. `active` uses the typed path for the phase's responsibility.
-- Enabling a later phase requires all earlier phases to be `active`; an invalid
-  reload is rejected with `redesign.flags.rejected` and changes nothing.
-- Flipping an earlier phase back to `legacy` cascades all later active phases to
-  `legacy` in the same reload. No mixed state where a later phase acts on a legacy
-  foundation is allowed.
+- `shadow` may be enabled for any phase regardless of earlier phase state; its
+  artifacts may be incomplete and the trace must record which earlier phases were
+  not `active` (ADR-0034).
+- Setting a phase to `active` requires all earlier phases to be `active`; an
+  invalid reload is rejected with `redesign.flags.rejected` and changes nothing.
+- Flipping an earlier phase back to `legacy` cascades all later phases, whether
+  `shadow` or `active`, to `legacy` in the same reload. No later phase computes on
+  a legacy foundation.
 - Already enqueued jobs are allowed to drain; no new bound action is admitted
   after a flip to `legacy`.
 - Consumed approvals remain consumed; pending approvals are revalidated under the

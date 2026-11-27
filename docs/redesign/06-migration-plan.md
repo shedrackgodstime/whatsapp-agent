@@ -346,7 +346,10 @@ Replace the old live path without a behavioral cliff.
 The five phase-scoped flags, authorized flippers, hot-reload behavior, in-flight
 job handling, forward-only migration rule, clean-window definition, and 72-hour
 temporary rollback limit are normative in
-[08 §14](08-type-and-policy-schemas.md). No WhatsApp message can flip a flag.
+[08 §14](08-type-and-policy-schemas.md). Shadow may be enabled ahead of earlier
+phases because it has no side effect; `active` requires all earlier phases
+`active`, and rollback cascades every later phase to `legacy` (ADR-0034). No
+WhatsApp message can flip a flag.
 
 ### Rollout constraints
 
