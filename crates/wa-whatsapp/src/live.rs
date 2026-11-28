@@ -60,6 +60,14 @@ fn default_generation() -> u64 {
         .unwrap_or(1)
 }
 
+/// Bind only the exact configured chats so scheduled sends can resolve their
+/// digest-based refs before the first inbound observation (ADR-0042).
+fn bind_scheduled_chats(observation: &ObservationMapper, settings: &Settings) {
+    for raw in &settings.allowed_chats {
+        observation.binder().chat_ref(raw);
+    }
+}
+
 impl WhatsAppTransport {
     /// Start the bridge in the background with a locally generated binder
     /// generation. Callers that also schedule sends should prefer
@@ -69,8 +77,8 @@ impl WhatsAppTransport {
     }
 
     /// Start the bridge with the process-scoped generation used by the agent's
-    /// own `chat_ref_for` calls. This makes scheduled-lesson chat refs equal to
-    /// the refs bound from observed chats.
+    /// own `chat_ref_for` calls. Trusted configured chats are pre-bound so
+    /// scheduled lessons resolve before the first observed chat.
     pub fn start_with_generation(settings: &Settings, generation: u64) -> PortResult<Self> {
         // Presence is a real in-process bridge surface. Wiring it here keeps it
         // available as a typed observation source without a second session.
@@ -82,13 +90,15 @@ impl WhatsAppTransport {
         let cancel = CancellationToken::new();
         let bridge = WhatsAppBridge::start(config, tx, cancel.clone());
         let events = bridge.subscribe_events();
+        let observation = ObservationMapper::with_generation(settings, generation);
+        bind_scheduled_chats(&observation, settings);
 
         Ok(Self {
             bridge: Arc::new(bridge),
             inbound: Mutex::new(rx),
             presence: Mutex::new(presence_rx),
             events: Mutex::new(events),
-            observation: ObservationMapper::with_generation(settings, generation),
+            observation,
             settings: settings.clone(),
             cancel,
             generation,
@@ -598,7 +608,9 @@ impl GroupMutator for WhatsAppTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wa_domain::observation::{ModelText, SilenceReason, SourceKind, StateMutation, TopicRef};
+    use wa_domain::observation::{
+        ModelText, SilenceReason, SourceKind, StateMutation, TopicRef, chat_ref_for,
+    };
     use whatsrust::bridge::{
         InboundContent, MessageFlags as BridgeMessageFlags, ReplyContext as BridgeReplyContext,
     };
@@ -760,5 +772,30 @@ mod tests {
         assert_eq!(config.send_burst, 9);
         assert_eq!(config.allowed_numbers, settings.whatsapp.allowed_numbers);
         assert!(config.skip_history_sync);
+    }
+
+    #[test]
+    fn allowed_chats_are_prebound_for_scheduled_sends() {
+        let group = "120363414161396572@g.us";
+        let other = "120363999999999999@g.us";
+        let settings = Settings {
+            allowed_chats: vec![group.to_owned()],
+            ..Settings::default()
+        };
+
+        let observation = ObservationMapper::with_generation(&settings, 77);
+        bind_scheduled_chats(&observation, &settings);
+
+        let scheduled = chat_ref_for(77, group);
+        assert_eq!(
+            observation.binder().chat_raw(&scheduled).as_deref(),
+            Some(group)
+        );
+        assert!(
+            observation
+                .binder()
+                .chat_raw(&chat_ref_for(77, other))
+                .is_none()
+        );
     }
 }

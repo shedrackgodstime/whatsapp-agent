@@ -7,6 +7,10 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0042 implementation: the live transport pre-binds exact `allowed_chats`
+  entries at start, so scheduled lessons resolve their generation-scoped chat
+  refs immediately after a restart instead of deferring until an inbound message
+  arrives. Unconfigured chats are never pre-bound.
 - Phase 8 contract completion: every non-regression checkbox in
   `docs/redesign/07-validation-and-regression.md` is now checked, and this entry
   is the acceptance pointer required by the migration plan. Final gates passed:
