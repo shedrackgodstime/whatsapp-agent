@@ -21,6 +21,12 @@ const MIGRATION_0004: &str = include_str!("../migrations/0004_tutor_sessions.sql
 const MIGRATION_0005: &str = include_str!("../migrations/0005_typed_observations.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_typed_state.sql");
 
+/// SQLite stores sequence keys as `INTEGER`. Values beyond `i64` are clamped
+/// instead of wrapping or failing the whole observation.
+fn sqlite_sequence(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
 #[derive(Debug)]
 pub struct SqliteState {
     conn: Mutex<Connection>,
@@ -310,7 +316,7 @@ impl ObservationStore for SqliteState {
                  WHERE trace_ref = ?1 AND sequence = ?2 AND source_surface = ?3",
                 params![
                     observation.trace_ref.as_str(),
-                    observation.sequence,
+                    sqlite_sequence(observation.sequence),
                     surface
                 ],
                 |row| row.get(0),
@@ -331,7 +337,7 @@ impl ObservationStore for SqliteState {
              VALUES (?1, ?2, ?3, ?4)",
             params![
                 observation.trace_ref.as_str(),
-                observation.sequence,
+                sqlite_sequence(observation.sequence),
                 surface,
                 payload
             ],
@@ -351,7 +357,7 @@ impl ObservationStore for SqliteState {
                 "SELECT payload FROM typed_observations
                  WHERE trace_ref = ?1 AND sequence = ?2
                  ORDER BY source_surface LIMIT 1",
-                params![trace_ref.as_str(), sequence],
+                params![trace_ref.as_str(), sqlite_sequence(sequence)],
                 |row| row.get(0),
             )
             .optional()
@@ -366,7 +372,7 @@ impl ObservationStore for SqliteState {
     async fn append_trace(&self, trace: &TraceRecord) -> PortResult<()> {
         let correlation_key = serde_json::to_string(&trace.correlation_key)
             .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
-        let correlation_sequence = i64::try_from(trace.sequence_for_lookup()).unwrap_or(i64::MAX);
+        let correlation_sequence = sqlite_sequence(trace.sequence_for_lookup());
         let conn = self.conn.lock().expect("state mutex");
         let existing: Option<(String, String, String, String, String, i64)> = conn
             .query_row(
@@ -473,7 +479,7 @@ impl ObservationStore for SqliteState {
             .query_row(
                 "SELECT trace_ref, correlation_key, source_surface, mode, outcome, created_at
                  FROM typed_traces WHERE correlation_sequence = ?1 ORDER BY trace_ref LIMIT 1",
-                params![i64::try_from(sequence).unwrap_or(i64::MAX)],
+                params![sqlite_sequence(sequence)],
                 |row| {
                     Ok((
                         row.get(0)?,
