@@ -412,15 +412,15 @@ impl ObservationStore for SqliteState {
         }
         let competing: Option<String> = conn
             .query_row(
-                "SELECT trace_ref FROM typed_traces WHERE correlation_sequence = ?1 LIMIT 1",
-                params![correlation_sequence],
+                "SELECT trace_ref FROM typed_traces WHERE correlation_key = ?1 LIMIT 1",
+                params![correlation_key.as_str()],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|err| wa_domain::PortError::Backend(err.to_string()))?;
         if competing.is_some() {
             return Err(wa_domain::PortError::Invalid(
-                "two traces for one sequence".to_owned(),
+                "two traces for one correlation key".to_owned(),
             ));
         }
         conn.execute(
@@ -478,7 +478,8 @@ impl ObservationStore for SqliteState {
         let stored: Option<(String, String, String, String, String, i64)> = conn
             .query_row(
                 "SELECT trace_ref, correlation_key, source_surface, mode, outcome, created_at
-                 FROM typed_traces WHERE correlation_sequence = ?1 ORDER BY trace_ref LIMIT 1",
+                 FROM typed_traces WHERE correlation_sequence = ?1
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 params![sqlite_sequence(sequence)],
                 |row| {
                     Ok((

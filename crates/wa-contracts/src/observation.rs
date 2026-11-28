@@ -1,8 +1,10 @@
 //! Conformance checks for the typed observation store (ADR-0035).
 
 use wa_domain::fakes::sample_observation;
+use wa_domain::model::Timestamp;
 use wa_domain::observation::{
-    ContentKind, SourceSurface, TraceMode, TraceOutcome, TraceRecord, TraceRef, TutorObservation,
+    ContentKind, CorrelationKey, SourceSurface, TraceMode, TraceOutcome, TraceRecord, TraceRef,
+    TutorObservation,
 };
 use wa_domain::ports::ObservationStore;
 
@@ -89,7 +91,29 @@ pub async fn observation_store_contract<S: ObservationStore>(store: &S) {
     };
     assert!(
         store.append_trace(&competing).await.is_err(),
-        "a second trace must not share one sequence"
+        "a second trace must not share one correlation key"
+    );
+
+    let next_boot = TraceRecord {
+        trace_ref: TraceRef::new(2, 4242),
+        correlation_key: CorrelationKey::InboundSequence {
+            generation: 2,
+            sequence: 4242,
+        },
+        created_at: Timestamp::from_secs(trace.created_at.as_secs() + 1),
+        ..trace.clone()
+    };
+    store
+        .append_trace(&next_boot)
+        .await
+        .expect("a new generation may reuse a numeric sequence");
+    assert_eq!(
+        store
+            .trace_for_sequence(4242)
+            .await
+            .expect("newest sequence lookup"),
+        Some(next_boot),
+        "sequence lookup returns the newest stored generation"
     );
 
     let presence = sample_observation(SourceSurface::PresenceChannel, u64::MAX - 1);

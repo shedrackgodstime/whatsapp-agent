@@ -81,7 +81,8 @@ struct StateInner {
     audit: Vec<AuditEvent>,
     observations: HashMap<(String, u64, String), String>,
     traces: HashMap<String, TraceRecord>,
-    trace_sequences: HashMap<u64, String>,
+    trace_correlations: HashMap<String, String>,
+    trace_sequences: HashMap<u64, Vec<String>>,
     typed_events: HashMap<String, Vec<TypedSessionEvent>>,
     typed_evidence: HashMap<String, HashMap<String, EvidenceRecord>>,
     typed_fresh_lines: HashMap<String, Timestamp>,
@@ -166,17 +167,23 @@ impl ObservationStore for InMemoryState {
                 ))
             };
         }
-        if let Some(existing_ref) = inner.trace_sequences.get(&trace.sequence_for_lookup())
+        let correlation_key = serde_json::to_string(&trace.correlation_key)
+            .map_err(|err| crate::error::PortError::Backend(err.to_string()))?;
+        if let Some(existing_ref) = inner.trace_correlations.get(&correlation_key)
             && existing_ref != trace.trace_ref.as_str()
         {
             return Err(crate::error::PortError::Invalid(
-                "two traces for one sequence".to_owned(),
+                "two traces for one correlation key".to_owned(),
             ));
         }
-        inner.trace_sequences.insert(
-            trace.sequence_for_lookup(),
-            trace.trace_ref.as_str().to_owned(),
-        );
+        inner
+            .trace_correlations
+            .insert(correlation_key, trace.trace_ref.as_str().to_owned());
+        inner
+            .trace_sequences
+            .entry(trace.sequence_for_lookup())
+            .or_default()
+            .push(trace.trace_ref.as_str().to_owned());
         inner
             .traces
             .insert(trace.trace_ref.as_str().to_owned(), trace.clone());
@@ -195,7 +202,10 @@ impl ObservationStore for InMemoryState {
 
     async fn trace_for_sequence(&self, sequence: u64) -> PortResult<Option<TraceRecord>> {
         let inner = self.inner.lock().expect("test mutex");
-        let Some(trace_ref) = inner.trace_sequences.get(&sequence) else {
+        let Some(trace_refs) = inner.trace_sequences.get(&sequence) else {
+            return Ok(None);
+        };
+        let Some(trace_ref) = trace_refs.last() else {
             return Ok(None);
         };
         Ok(inner.traces.get(trace_ref).cloned())

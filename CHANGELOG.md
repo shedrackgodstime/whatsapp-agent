@@ -7,6 +7,11 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0043 implementation: inbound trace correlation is process-generation
+  scoped, so a restarted bridge can reuse its raw sequence numbers without the
+  durable store rejecting observations as duplicate traces. Full correlation-key
+  uniqueness is enforced in SQLite and the in-memory fake; sequence lookup
+  returns the newest stored trace.
 - ADR-0042 implementation: the live transport pre-binds exact `allowed_chats`
   entries at start, so scheduled lessons resolve their generation-scoped chat
   refs immediately after a restart instead of deferring until an inbound message

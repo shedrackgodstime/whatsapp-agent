@@ -695,6 +695,7 @@ impl TutorObservation {
 #[non_exhaustive]
 pub enum CorrelationKey {
     InboundSequence {
+        generation: u64,
         sequence: u64,
     },
     Synthetic {
@@ -750,6 +751,7 @@ impl TraceRecord {
     ) -> Self {
         let correlation_key = if observation.source_surface == SourceSurface::WhatsAppInbound {
             CorrelationKey::InboundSequence {
+                generation: observation.trace_ref.generation(),
                 sequence: observation.sequence,
             }
         } else {
@@ -779,7 +781,7 @@ impl TraceRecord {
     /// sequence; other local-id shapes must provide their own lookup.
     pub fn sequence_for_lookup(&self) -> u64 {
         match &self.correlation_key {
-            CorrelationKey::InboundSequence { sequence } => *sequence,
+            CorrelationKey::InboundSequence { sequence, .. } => *sequence,
             CorrelationKey::Synthetic { local_id, .. } => local_id
                 .rsplit(':')
                 .next()
@@ -838,7 +840,10 @@ mod tests {
             TraceRecord::from_observation(&inbound, TraceMode::Shadow, TraceOutcome::Silent);
         assert_eq!(
             trace.correlation_key,
-            CorrelationKey::InboundSequence { sequence: 42 }
+            CorrelationKey::InboundSequence {
+                generation: inbound.trace_ref.generation(),
+                sequence: 42,
+            }
         );
         assert_eq!(trace.trace_ref, inbound.trace_ref);
         assert_eq!(trace.mode, TraceMode::Shadow);
