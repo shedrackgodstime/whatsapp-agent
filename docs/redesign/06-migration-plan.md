@@ -56,7 +56,7 @@ legacy module, and legacy deletion occurs only after the full parity gate passes
 - no secrets or live token values in docs;
 - `git diff --check` clean.
 
-This phase is the current step.
+This phase is complete; see Phase 8 and the final changelog entry for acceptance evidence.
 
 ---
 

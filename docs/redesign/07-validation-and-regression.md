@@ -195,29 +195,29 @@ For the clean-cutover rollout and any later deployment pause, write a
 
 Every phase and final release must preserve:
 
-- [ ] bounded sends to configured group only;
-- [ ] exact operator sender binding;
-- [ ] group text is data, never a general command;
-- [ ] natural operator chat remains chat with zero control effect;
-- [ ] malformed slash command falls through as chat;
-- [ ] exact `/react 👍` remains valid form; `/react to this` does not;
-- [ ] `/tutor` and `/classify` text prefixes no longer select routes;
-- [ ] reply/reaction target bound from verified current inbound;
-- [ ] model cannot choose chat, message, sender, approval, fingerprint,
+- [x] bounded sends to configured group only;
+- [x] exact operator sender binding;
+- [x] group text is data, never a general command;
+- [x] natural operator chat remains chat with zero control effect;
+- [x] malformed slash command falls through as chat;
+- [x] exact `/react 👍` remains valid form; `/react to this` does not;
+- [x] `/tutor` and `/classify` text prefixes no longer select routes;
+- [x] reply/reaction target bound from verified current inbound;
+- [x] model cannot choose chat, message, sender, approval, fingerprint,
       permission, bridge op, or target;
-- [ ] destructive actions always behind chat-bound, fingerprint-bound,
+- [x] destructive actions always behind chat-bound, fingerprint-bound,
       single-use approval; reply-equivalent actions follow one global policy with
       no slash-command bypass;
-- [ ] no shell or arbitrary local execution from WhatsApp;
-- [ ] one WhatsApp-native presentation boundary, applied once;
-- [ ] one short footer after teaching, no reaction/forward begging or guilt pressure;
-- [ ] near-duplicate suppression still works, with typed reason;
-- [ ] raw provider JSON, PDF bytes, and replacement-character garbage stay out;
-- [ ] 08:14 WAT capability answer remains untouched as audit probe; new capability
+- [x] no shell or arbitrary local execution from WhatsApp;
+- [x] one WhatsApp-native presentation boundary, applied once;
+- [x] one short footer after teaching, no reaction/forward begging or guilt pressure;
+- [x] near-duplicate suppression still works, with typed reason;
+- [x] raw provider JSON, PDF bytes, and replacement-character garbage stay out;
+- [x] 08:14 WAT capability answer remains untouched as audit probe; new capability
       answers carry capability/evidence refs and pass validator contradiction checks;
-- [ ] no unlink, no second bridge, no systemd install from this work;
-- [ ] no test messages sent by us;
-- [ ] fmt, `git diff --check`, clippy `-D warnings`, tests,
+- [x] no unlink, no second bridge, no systemd install from this work;
+- [x] no test messages sent by us;
+- [x] fmt, `git diff --check`, clippy `-D warnings`, tests,
       `cargo check --workspace --no-default-features`,
       `scripts/check-independent.sh` all pass.
 

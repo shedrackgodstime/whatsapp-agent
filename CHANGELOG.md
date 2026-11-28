@@ -7,6 +7,26 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- Phase 8 contract completion: every non-regression checkbox in
+  `docs/redesign/07-validation-and-regression.md` is now checked, and this entry
+  is the acceptance pointer required by the migration plan. Final gates passed:
+  fmt, `git diff --check`, clippy `-D warnings`, all-features tests, no-default
+  check, `scripts/check-independent.sh`, typed parity 18/18, and `cargo audit`
+  with only `chrono`/`fxhash` unmaintained warnings. No test messages, bridge
+  restart, unlink, or second session occurred; the 08:14 WAT capability answer is
+  unchanged.
+- ADR-0041 implementation: one authority route with an ordered `model` plus
+  `fallback`, `default_model` safety fallback, no task selection, and no `[R1]`
+  stripping.
+- ADR-0040 implementation: approvals carry `capability_version` and their
+  concrete bound action; the domain recomputes the expected fingerprint and
+  rejects tampered or legacy approvals closed.
+- Clean typed cutover under ADR-0036: one authoritative typed path, no legacy
+  fallback, config schema v5 with one `tutor_enabled` kill switch, and the
+  parity gate passing before legacy deletion.
+- Dependency security fix: `rusqlite` moved to `0.41` in this workspace and the
+  path-linked `whatsrust` transport, pulling `libsqlite3-sys 0.39.1`; SQLite
+  sequence parameters are converted explicitly to `i64`.
 - ADR-0039 carries binder-owned typed evidence with each `ObservedEvent`, so
   exact operator command payloads reach the authority step without raw text,
   a wider content schema, or a model-resolved evidence ref.
