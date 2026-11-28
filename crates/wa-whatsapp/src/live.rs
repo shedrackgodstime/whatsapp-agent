@@ -4,7 +4,9 @@
 //! types. Every whatsrust surface is projected into a typed `TutorObservation`
 //! here, and every outbound effect is executed from a `BoundAction` whose
 //! opaque refs are resolved only through the binder. No raw chat, message,
-//! actor or vcard value crosses a port boundary.
+//! actor or vcard value enters a model-visible surface. Trusted inbound events
+//! carry their verified raw keys in `RawContext` for use-case state and policy
+//! checks only (ADR-0044); synthetic surfaces use local ids.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -317,9 +319,13 @@ fn bridge_config(settings: &Settings, presence_tx: mpsc::Sender<PresenceEvent>) 
     }
 }
 
-/// Correlation context for an inbound observation. Raw WhatsApp identity is
-/// validated here but stays in the binder; only local ids derived from the
-/// observation sequence cross the port boundary in `RawContext`.
+/// Trusted state context for an inbound observation (ADR-0044).
+///
+/// The typed observation keeps raw WhatsApp identity in the binder and exposes
+/// only opaque refs. The runner, however, needs the transport-verified chat,
+/// stanza id and sender for exact allowlist checks, durable deduplication,
+/// evidence/state keys and operator identity. This context is use-case only;
+/// no value here reaches a prompt or outward message.
 fn inbound_context(raw: &WhatsAppInbound) -> PortResult<RawContext> {
     if raw.jid.trim().is_empty() || raw.id.trim().is_empty() {
         return Err(PortError::Invalid(
@@ -336,14 +342,28 @@ fn inbound_context(raw: &WhatsAppInbound) -> PortResult<RawContext> {
             "inbound event is missing a bound sender identity".to_owned(),
         ));
     }
-    synthetic_context("inbound", raw.sequence)
+
+    let chat = ChatId::try_new(raw.jid.as_str()).map_err(|_| {
+        PortError::Invalid("inbound event has an invalid bound chat identity".to_owned())
+    })?;
+    let message = MessageId::try_new(raw.id.as_str()).map_err(|_| {
+        PortError::Invalid("inbound event has an invalid bound message identity".to_owned())
+    })?;
+    let sender = SenderId::try_new(sender).map_err(|_| {
+        PortError::Invalid("inbound event has an invalid bound sender identity".to_owned())
+    })?;
+    Ok(RawContext {
+        chat,
+        message,
+        sender,
+    })
 }
 
 /// Local-only context for synthetic surfaces. It contains no WhatsApp identity
 /// at all: those surfaces are correlated through their opaque observation refs.
+/// Inbound events are never synthetic; they have a verified raw identity.
 fn synthetic_context(surface: &str, sequence: u64) -> PortResult<RawContext> {
     let namespace = match surface {
-        "inbound" => "inbound",
         "presence" => "presence",
         "outbound" => "outbound",
         _ => "bridge",
@@ -660,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_identity_stays_in_the_binder_not_in_observation_or_context() {
+    fn inbound_context_binds_verified_identity_outside_the_observation() {
         let raw = raw_text("Good morning class", true);
         let mapper = ObservationMapper::with_generation(&Settings::default(), 7);
         let observation = mapper.map_inbound(&raw);
@@ -673,15 +693,43 @@ mod tests {
                 "observation leaked raw identity"
             );
         }
-        assert!(context.chat.as_str().starts_with("local:inbound"));
-        assert!(context.message.as_str().starts_with("local:inbound:"));
-        assert!(context.sender.as_str().starts_with("local:inbound:"));
-        for forbidden in [&raw.jid, &raw.id, &raw.sender, &raw.sender_raw] {
-            assert!(
-                !format!("{context:?}").contains(forbidden),
-                "context leaked raw identity"
-            );
-        }
+        assert_eq!(context.chat.as_str(), raw.jid);
+        assert_eq!(context.message.as_str(), raw.id);
+        assert_eq!(context.sender.as_str(), raw.sender);
+
+        let settings = Settings {
+            allowed_chats: vec![raw.jid.clone()],
+            ..Settings::default()
+        };
+        assert!(wa_domain::policy::is_chat_allowed(&context.chat, &settings));
+    }
+
+    #[test]
+    fn inbound_dedup_identity_follows_the_stanza_id_not_the_sequence() {
+        let raw = raw_text("Good morning class", true);
+        let mut redelivered = raw.clone();
+        redelivered.sequence = raw.sequence + 99;
+
+        let first = inbound_context(&raw).expect("first context");
+        let second = inbound_context(&redelivered).expect("redelivered context");
+        assert_eq!(
+            first, second,
+            "a redelivery must share the trusted state key"
+        );
+    }
+
+    #[test]
+    fn quoted_reply_context_keeps_the_real_message_identity() {
+        let mut raw = raw_text("Yes, that one", true);
+        raw.reply_to = Some(BridgeReplyContext {
+            stanza_id: "RAW_QUOTED_ID".to_owned(),
+            participant: Some("2349127019076@s.whatsapp.net".to_owned()),
+            quoted_text: Some("Here is the lesson".to_owned()),
+        });
+        let context = inbound_context(&raw).expect("typed context");
+        assert_eq!(context.chat.as_str(), raw.jid);
+        assert_eq!(context.message.as_str(), raw.id);
+        assert_eq!(context.sender.as_str(), raw.sender);
     }
 
     #[test]

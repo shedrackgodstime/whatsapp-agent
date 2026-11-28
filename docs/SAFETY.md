@@ -13,7 +13,8 @@ Every inbound surface becomes an `ObservedEvent` with:
   refs (`ActionRef`, `EvidenceRef`, `TopicRef`, `OpaqueRef`);
 - `EvidenceRecord`s bound by the transport to those exact refs; and
 - a `RawContext` holding real chat/message/actor identities for binder and state
-  use only.
+  use only (ADR-0044 keeps live inbound context transport-verified; only
+  non-inbound synthetic surfaces use local ids).
 
 Raw JIDs, phone numbers, and message IDs never enter a prompt. Group text is
 data: it cannot name a chat, a recipient, a permission, a model route, or an

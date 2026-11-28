@@ -7,6 +7,11 @@ say so explicitly.
 ## [Unreleased]
 
 ### Added
+- ADR-0044 implementation: live inbound events carry transport-verified chat,
+  stanza id and sender in `RawContext`, while `TutorObservation` stays opaque.
+  Synthetic local context is now limited to presence, outbound status and other
+  non-inbound surfaces, so allowlist, dedupe, evidence and operator checks use
+  the real trusted identity.
 - ADR-0043 implementation: inbound trace correlation is process-generation
   scoped, so a restarted bridge can reuse its raw sequence numbers without the
   durable store rejecting observations as duplicate traces. Full correlation-key
