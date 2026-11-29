@@ -1,0 +1,10 @@
+[package]
+name = "whatsapp-agent-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+whatsapp-agent-core = { path = "../core" }

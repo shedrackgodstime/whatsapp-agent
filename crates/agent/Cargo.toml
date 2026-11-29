@@ -1,0 +1,17 @@
+[package]
+name = "whatsapp-agent-agent"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+genai = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+whatsapp-agent-core = { path = "../core" }
+
+[dev-dependencies]
+whatsapp-agent-store-sqlite = { path = "../store-sqlite" }

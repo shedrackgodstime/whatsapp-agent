@@ -1,0 +1,12 @@
+[package]
+name = "whatsapp-agent-store-sqlite"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+sqlx = { workspace = true }
+whatsapp-agent-core = { path = "../core" }
+
+[dev-dependencies]
+tokio = { workspace = true }
