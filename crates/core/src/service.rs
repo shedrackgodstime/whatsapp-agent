@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::domain::{
-    AgentConfig, ControlChangeEvent, ControlStatus, Model, Provider, Room, Skill, Topic,
+    AgentConfig, ChannelAccount, ChannelConfig, ControlChangeEvent, ControlStatus,
+    McpServerConfig, McpTransportKind, Model, Provider, Room, Schedule, Skill, Topic,
+    TopicSelection,
 };
 use crate::error::CoreError;
 use crate::ports::{ChangeNotifier, ControlStore};
@@ -140,6 +142,137 @@ impl ControlService {
             .await?;
         Ok(saved)
     }
+
+    pub async fn get_channel_config(&self, channel: &str) -> Result<ChannelConfig, CoreError> {
+        require_non_empty("channel", channel)?;
+        self.store.get_channel_config(channel).await
+    }
+
+    pub async fn set_channel_config(&self, config: ChannelConfig) -> Result<ChannelConfig, CoreError> {
+        require_non_empty("channel_config.channel", &config.channel)?;
+        if config.debounce_ms > 60_000 {
+            return Err(CoreError::InvalidInput(
+                "channel_config.debounce_ms must be between 0 and 60000".into(),
+            ));
+        }
+        let saved = self.store.set_channel_config(config).await?;
+        self.notifier
+            .notify(ControlChangeEvent::ChannelConfigUpdated)
+            .await?;
+        Ok(saved)
+    }
+
+    pub async fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, CoreError> {
+        self.store.list_mcp_servers().await
+    }
+
+    pub async fn upsert_mcp_server(
+        &self,
+        server: McpServerConfig,
+    ) -> Result<McpServerConfig, CoreError> {
+        require_non_empty("mcp.id", &server.id)?;
+        require_non_empty("mcp.name", &server.name)?;
+        match server.transport {
+            McpTransportKind::Http => {
+                let url = server.url.as_deref().unwrap_or("");
+                require_non_empty("mcp.url", url)?;
+            }
+            McpTransportKind::Stdio => {
+                let cmd = server.command.as_deref().unwrap_or("");
+                require_non_empty("mcp.command", cmd)?;
+            }
+        }
+        let saved = self.store.upsert_mcp_server(server).await?;
+        self.notifier
+            .notify(ControlChangeEvent::McpServersUpdated)
+            .await?;
+        Ok(saved)
+    }
+
+    pub async fn delete_mcp_server(&self, id: &str) -> Result<(), CoreError> {
+        require_non_empty("mcp.id", id)?;
+        self.store.delete_mcp_server(id).await?;
+        self.notifier
+            .notify(ControlChangeEvent::McpServersUpdated)
+            .await
+    }
+
+    pub async fn list_schedules(&self) -> Result<Vec<Schedule>, CoreError> {
+        self.store.list_schedules().await
+    }
+
+    pub async fn upsert_schedule(&self, schedule: Schedule) -> Result<Schedule, CoreError> {
+        require_non_empty("schedule.id", &schedule.id)?;
+        require_non_empty("schedule.room_id", &schedule.room_id)?;
+        require_non_empty("schedule.topic_ref", &schedule.topic_ref)?;
+        match &schedule.topic_selection {
+            Some(TopicSelection::Catalog {
+                exam_code,
+                subject_slug,
+                topic_slug,
+                subtopic_slug,
+            }) => {
+                require_non_empty("schedule.topic_selection.exam_code", exam_code)?;
+                require_non_empty("schedule.topic_selection.subject_slug", subject_slug)?;
+                require_non_empty("schedule.topic_selection.topic_slug", topic_slug)?;
+                if let Some(subtopic_slug) = subtopic_slug {
+                    require_non_empty(
+                        "schedule.topic_selection.subtopic_slug",
+                        subtopic_slug,
+                    )?;
+                }
+            }
+            Some(TopicSelection::Saved { topic_id }) => {
+                require_non_empty("schedule.topic_selection.topic_id", topic_id)?;
+            }
+            None => {}
+        }
+        if schedule.interval_minutes == 0 {
+            return Err(CoreError::InvalidInput(
+                "schedule.interval_minutes must be at least 1".into(),
+            ));
+        }
+        let saved = self.store.upsert_schedule(schedule).await?;
+        self.notifier
+            .notify(ControlChangeEvent::SchedulesUpdated)
+            .await?;
+        Ok(saved)
+    }
+
+    pub async fn delete_schedule(&self, id: &str) -> Result<(), CoreError> {
+        require_non_empty("schedule.id", id)?;
+        self.store.delete_schedule(id).await?;
+        self.notifier
+            .notify(ControlChangeEvent::SchedulesUpdated)
+            .await
+    }
+
+    pub async fn list_channel_accounts(&self) -> Result<Vec<ChannelAccount>, CoreError> {
+        self.store.list_channel_accounts().await
+    }
+
+    pub async fn upsert_channel_account(
+        &self,
+        account: ChannelAccount,
+    ) -> Result<ChannelAccount, CoreError> {
+        require_non_empty("account.id", &account.id)?;
+        require_non_empty("account.channel_type", &account.channel_type)?;
+        require_non_empty("account.label", &account.label)?;
+        require_non_empty("account.session_db", &account.session_db)?;
+        let saved = self.store.upsert_channel_account(account).await?;
+        self.notifier
+            .notify(ControlChangeEvent::ChannelAccountsUpdated)
+            .await?;
+        Ok(saved)
+    }
+
+    pub async fn delete_channel_account(&self, id: &str) -> Result<(), CoreError> {
+        require_non_empty("account.id", id)?;
+        self.store.delete_channel_account(id).await?;
+        self.notifier
+            .notify(ControlChangeEvent::ChannelAccountsUpdated)
+            .await
+    }
 }
 
 fn require_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
@@ -153,6 +286,7 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), CoreError> {
 mod tests {
     use std::sync::Mutex;
 
+    use crate::domain::InteractionMode;
     use super::*;
     use crate::domain::RoomKind;
 
@@ -231,6 +365,48 @@ mod tests {
         async fn set_agent_config(&self, config: AgentConfig) -> Result<AgentConfig, CoreError> {
             Ok(config)
         }
+        async fn get_channel_config(&self, channel: &str) -> Result<ChannelConfig, CoreError> {
+            Ok(ChannelConfig::default_for(channel))
+        }
+        async fn set_channel_config(
+            &self,
+            config: ChannelConfig,
+        ) -> Result<ChannelConfig, CoreError> {
+            Ok(config)
+        }
+        async fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, CoreError> {
+            Ok(vec![])
+        }
+        async fn upsert_mcp_server(
+            &self,
+            server: McpServerConfig,
+        ) -> Result<McpServerConfig, CoreError> {
+            Ok(server)
+        }
+        async fn delete_mcp_server(&self, _id: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn list_schedules(&self) -> Result<Vec<Schedule>, CoreError> {
+            Ok(vec![])
+        }
+        async fn upsert_schedule(&self, schedule: Schedule) -> Result<Schedule, CoreError> {
+            Ok(schedule)
+        }
+        async fn delete_schedule(&self, _id: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+        async fn list_channel_accounts(&self) -> Result<Vec<ChannelAccount>, CoreError> {
+            Ok(vec![])
+        }
+        async fn upsert_channel_account(
+            &self,
+            account: ChannelAccount,
+        ) -> Result<ChannelAccount, CoreError> {
+            Ok(account)
+        }
+        async fn delete_channel_account(&self, _id: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -259,6 +435,7 @@ mod tests {
                 kind: "openai".into(),
                 base_url: None,
                 api_key_env: None,
+                api_key: None,
                 enabled: true,
             })
             .await
@@ -280,6 +457,9 @@ mod tests {
                 kind: RoomKind::Group,
                 name: "JAMB Sciences".into(),
                 subject_track: Some("sciences".into()),
+                interaction_mode: InteractionMode::Interactive,
+                model_id: None,
+                custom_instructions: None,
                 enabled: true,
             })
             .await

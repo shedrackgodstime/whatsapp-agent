@@ -14,6 +14,9 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 whatsapp-agent-agent = { path = "../agent" }
 whatsapp-agent-api = { path = "../api" }
+whatsapp-agent-channel-whatsapp = { path = "../channel-whatsapp" }
 whatsapp-agent-cli = { path = "../cli" }
 whatsapp-agent-core = { path = "../core" }
+whatsapp-agent-mcp = { path = "../mcp" }
+whatsapp-agent-orchestrator = { path = "../orchestrator" }
 whatsapp-agent-store-sqlite = { path = "../store-sqlite" }

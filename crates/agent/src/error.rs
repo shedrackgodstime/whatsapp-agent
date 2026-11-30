@@ -13,6 +13,12 @@ pub enum AgentError {
     #[error("room '{0}' is currently disabled")]
     RoomDisabled(String),
 
+    #[error("channel '{0}' is currently disabled")]
+    ChannelDisabled(String),
+
+    #[error("topic '{0}' is not found or disabled")]
+    TopicUnavailable(String),
+
     #[error("no enabled model configured in control plane")]
     NoModelConfigured,
 

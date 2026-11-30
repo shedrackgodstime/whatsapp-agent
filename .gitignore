@@ -1,1 +1,6 @@
 /target
+/.env
+
+# Runtime database files
+/db/*.db
+/db/*.db-*

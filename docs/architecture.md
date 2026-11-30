@@ -37,7 +37,7 @@ flowchart LR
 
 ## Configuration & Hot-Reload Flow
 
-- **Single Source of Truth:** Embedded SQLite (`whatsapp-agent.db` by default, configurable via `--db`).
+- **Single Source of Truth:** Embedded SQLite (`db/whatsapp-agent.db` by default, configurable via `--db`).
 - **Mutation Flow:**
   1. CLI or HTTP API parses input and calls `ControlService`.
   2. `ControlService` validates domain invariants (e.g., non-empty IDs, `RoomKind` is `Group` or `Channel`).

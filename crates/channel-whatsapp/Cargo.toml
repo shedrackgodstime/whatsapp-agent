@@ -1,0 +1,22 @@
+[package]
+name = "whatsapp-agent-channel-whatsapp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+qr2term = "0.3"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+whatsapp-agent-channel = { path = "../channel" }
+whatsapp-agent-core = { path = "../core" }
+whatsapp-agent-orchestrator = { path = "../orchestrator" }
+whatsapp-rust = { version = "0.8", default-features = false, features = [
+    "sqlite-storage",
+    "tokio-transport",
+    "tokio-runtime",
+    "ureq-client",
+    "tokio-native",
+    "signal",
+] }

@@ -10,7 +10,7 @@ Both share the same core **ReAct / Tool-Calling** pattern (`Context → LLM → 
 | **Triggering** | User submits an explicit prompt | Continuous group stream + scheduled tutorial timers |
 | **Silence** | Always replies to a prompt | Must actively decide when to **stay silent** |
 | **Output Style** | Long markdown / code diffs | Short, human-paced chat messages & interactive drills |
-| **Memory Scope** | Workspace / conversation | Per-`Room` (subject track, active topic, session state, recent chat) |
+| **Memory Scope** | Workspace / conversation | Per-`Room` and active tutorial (participant identity, session transcript, topic state) |
 
 ---
 
@@ -42,7 +42,7 @@ For each registered `Room`, `ContextBuilder` assembles:
 2. **Room Track & Active Topic** (e.g., *Sciences / Physics: Motion*).
 3. **Enabled Skills** (instructions from configured `Skill`s).
 4. **Session State** (`Idle`, `TutorialInProgress`, `QuizWaitingForAnswers`).
-5. **Sliding Window History** (recent messages scoped strictly to that `room_id`).
+5. **Participant Map & Session History** (each student's turns are associated with their stable internal sender identity; active tutorial context starts at the session boundary).
 
 Outbound replies are chunked into natural chat-sized messages with brief typing/pacing delays so the bot feels like a real human tutor.
 

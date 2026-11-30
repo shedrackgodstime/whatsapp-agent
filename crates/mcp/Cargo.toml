@@ -1,0 +1,19 @@
+[package]
+name = "whatsapp-agent-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+reqwest = "0.13"
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+whatsapp-agent-agent = { path = "../agent" }
+whatsapp-agent-core = { path = "../core" }

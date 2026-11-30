@@ -1,0 +1,17 @@
+[package]
+name = "whatsapp-agent-orchestrator"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+whatsapp-agent-agent = { path = "../agent" }
+whatsapp-agent-channel = { path = "../channel" }
+whatsapp-agent-core = { path = "../core" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+whatsapp-agent-store-sqlite = { path = "../store-sqlite" }

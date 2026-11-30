@@ -4,6 +4,10 @@ members = [
     "crates/core",
     "crates/store-sqlite",
     "crates/agent",
+    "crates/mcp",
+    "crates/channel",
+    "crates/channel-whatsapp",
+    "crates/orchestrator",
     "crates/cli",
     "crates/api",
     "crates/app",
@@ -21,7 +25,7 @@ clap = { version = "4", features = ["derive"] }
 genai = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 tracing = "0.1"

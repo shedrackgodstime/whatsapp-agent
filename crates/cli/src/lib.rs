@@ -4,17 +4,22 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+use whatsapp_agent_core::paths::{DEFAULT_CONTROL_DB, DEFAULT_WHATSAPP_SESSION_DB};
 use whatsapp_agent_core::{
-    ControlService, CoreError, Model, Provider, QuotedMessage, ReactionEvent, Room, RoomKind,
-    Skill, Topic,
+    ControlService, CoreError, InteractionMode, McpServerConfig, McpTransportKind, Model, Provider,
+    QuotedMessage, ReactionEvent, Room, RoomKind, Schedule, Skill, Topic,
 };
 
 /// Thin CLI adapter for the whatsapp-agent control plane.
 #[derive(Debug, Parser)]
-#[command(name = "whatsapp-agent", version, about = "WhatsApp Agent control plane")]
+#[command(
+    name = "whatsapp-agent",
+    version,
+    about = "WhatsApp Agent control plane"
+)]
 pub struct Cli {
     /// Path to the embedded SQLite database file.
-    #[arg(long, global = true, default_value = "whatsapp-agent.db")]
+    #[arg(long, global = true, default_value = DEFAULT_CONTROL_DB)]
     pub db: String,
 
     #[command(subcommand)]
@@ -59,6 +64,16 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Manage external MCP servers (e.g. Exa web search, JAMB syllabus).
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+    /// Manage recurring or delayed tutorial schedules.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleAction,
+    },
     /// Simulate a student message or reaction through the tutor agent.
     Simulate {
         /// Registered room ID.
@@ -94,6 +109,9 @@ pub enum Command {
         /// Address to bind the HTTP server to.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
+        /// Path to the WhatsApp session SQLite database.
+        #[arg(long, default_value = DEFAULT_WHATSAPP_SESSION_DB)]
+        whatsapp_db: String,
     },
 }
 
@@ -240,6 +258,73 @@ pub enum ConfigAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliMcpTransport {
+    Http,
+    Stdio,
+}
+
+impl From<CliMcpTransport> for McpTransportKind {
+    fn from(t: CliMcpTransport) -> Self {
+        match t {
+            CliMcpTransport::Http => Self::Http,
+            CliMcpTransport::Stdio => Self::Stdio,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpAction {
+    List(ListArgs),
+    Add {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, value_enum)]
+        transport: CliMcpTransport,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        api_key_env: Option<String>,
+        #[arg(long)]
+        api_key_header: Option<String>,
+        #[arg(long)]
+        command: Option<String>,
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        #[arg(long, default_value_t = true)]
+        enabled: bool,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ScheduleAction {
+    List(ListArgs),
+    Add {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        room_id: String,
+        #[arg(long)]
+        topic: String,
+        /// Start first tutorial in N minutes from now (default: 0 = next tick).
+        #[arg(long, default_value_t = 0)]
+        in_minutes: u64,
+        /// Repeat interval in minutes (e.g. 1440 for daily).
+        #[arg(long, default_value_t = 1440)]
+        every_minutes: u64,
+        #[arg(long, default_value_t = true)]
+        enabled: bool,
+    },
+    Remove {
+        id: String,
+    },
+}
+
 #[derive(Debug, Args)]
 pub struct ListArgs {
     /// Output results as JSON.
@@ -284,6 +369,13 @@ pub struct SimulateInput {
     pub reaction: Option<ReactionEvent>,
 }
 
+/// Options passed to the `serve` callback from CLI.
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub bind: SocketAddr,
+    pub whatsapp_db: String,
+}
+
 /// Executes a parsed CLI command against `ControlService`, delegating `serve` and `simulate`.
 pub async fn run<FServe, FutServe, FSim, FutSim>(
     cli: Cli,
@@ -292,7 +384,7 @@ pub async fn run<FServe, FutServe, FSim, FutSim>(
     on_simulate: FSim,
 ) -> Result<(), CliError>
 where
-    FServe: FnOnce(SocketAddr, Arc<ControlService>) -> FutServe,
+    FServe: FnOnce(ServeOptions, Arc<ControlService>) -> FutServe,
     FutServe: Future<Output = Result<(), String>>,
     FSim: FnOnce(SimulateInput) -> FutSim,
     FutSim: Future<Output = Result<String, String>>,
@@ -316,6 +408,8 @@ where
         Command::Topic { action } => run_topic(action, &service).await,
         Command::Room { action } => run_room(action, &service).await,
         Command::Config { action } => run_config(action, &service).await,
+        Command::Mcp { action } => run_mcp(action, &service).await,
+        Command::Schedule { action } => run_schedule(action, &service).await,
         Command::Simulate {
             room,
             sender,
@@ -349,7 +443,11 @@ where
             println!("{rendered}");
             Ok(())
         }
-        Command::Serve { bind } => on_serve(bind, service).await.map_err(CliError::Serve),
+        Command::Serve { bind, whatsapp_db } => {
+            on_serve(ServeOptions { bind, whatsapp_db }, service)
+                .await
+                .map_err(CliError::Serve)
+        }
     }
 }
 
@@ -383,6 +481,7 @@ async fn run_provider(action: ProviderAction, service: &ControlService) -> Resul
                     kind,
                     base_url,
                     api_key_env,
+                    api_key: None,
                     enabled,
                 })
                 .await?;
@@ -573,6 +672,9 @@ async fn run_room(action: RoomAction, service: &ControlService) -> Result<(), Cl
                     kind: kind.into(),
                     name,
                     subject_track: track,
+                    interaction_mode: InteractionMode::Interactive,
+                    model_id: None,
+                    custom_instructions: None,
                     enabled,
                 })
                 .await?;
@@ -626,6 +728,124 @@ async fn run_config(action: ConfigAction, service: &ControlService) -> Result<()
     }
 }
 
+async fn run_mcp(action: McpAction, service: &ControlService) -> Result<(), CliError> {
+    match action {
+        McpAction::List(args) => {
+            let items = service.list_mcp_servers().await?;
+            if args.json {
+                print_json(&items)?;
+            } else if items.is_empty() {
+                println!("No MCP servers configured.");
+            } else {
+                for m in items {
+                    let target = m.url.as_deref().or(m.command.as_deref()).unwrap_or("-");
+                    println!(
+                        "{}  {} [{}] {} enabled={}",
+                        m.id,
+                        m.name,
+                        m.transport.as_str(),
+                        target,
+                        m.enabled
+                    );
+                }
+            }
+            Ok(())
+        }
+        McpAction::Add {
+            id,
+            name,
+            transport,
+            url,
+            api_key_env,
+            api_key_header,
+            command,
+            args,
+            enabled,
+        } => {
+            let saved = service
+                .upsert_mcp_server(McpServerConfig {
+                    id,
+                    name,
+                    transport: transport.into(),
+                    url,
+                    api_key_env,
+                    api_key_header,
+                    command,
+                    args,
+                    enabled,
+                })
+                .await?;
+            println!("Saved MCP server '{}'", saved.id);
+            Ok(())
+        }
+        McpAction::Remove { id } => {
+            service.delete_mcp_server(&id).await?;
+            println!("Removed MCP server '{id}'");
+            Ok(())
+        }
+    }
+}
+
+async fn run_schedule(action: ScheduleAction, service: &ControlService) -> Result<(), CliError> {
+    match action {
+        ScheduleAction::List(args) => {
+            let items = service.list_schedules().await?;
+            if args.json {
+                print_json(&items)?;
+            } else if items.is_empty() {
+                println!("No tutorial schedules configured.");
+            } else {
+                for s in items {
+                    println!(
+                        "{}  room={} topic='{}' every={}m enabled={}",
+                        s.id, s.room_id, s.topic_ref, s.interval_minutes, s.enabled
+                    );
+                }
+            }
+            Ok(())
+        }
+        ScheduleAction::Add {
+            id,
+            room_id,
+            topic,
+            in_minutes,
+            every_minutes,
+            enabled,
+        } => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let next_run_epoch_ms = now_ms + (in_minutes as i64) * 60_000;
+            let saved = service
+                .upsert_schedule(Schedule {
+                    id,
+                    room_id,
+                    topic_ref: topic,
+                    interval_minutes: every_minutes,
+                    next_run_epoch_ms,
+                    model_id: None,
+                    max_runs: None,
+                    runs_completed: 0,
+                    last_attempt_epoch_ms: None,
+                    last_delivery_status: None,
+                    last_delivery_detail: None,
+                    attempt_history: vec![],
+                    topic_selection: None,
+                    enabled,
+                })
+                .await?;
+            println!("Saved schedule '{}'", saved.id);
+            Ok(())
+        }
+        ScheduleAction::Remove { id } => {
+            service.delete_schedule(&id).await?;
+            println!("Removed schedule '{id}'");
+            Ok(())
+        }
+    }
+}
+
 fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
     let rendered =
         serde_json::to_string_pretty(value).map_err(|e| CliError::Format(e.to_string()))?;
@@ -649,7 +869,10 @@ mod tests {
         let cli = Cli::try_parse_from(["whatsapp-agent", "serve"])
             .expect("serve should parse with default bind");
         match cli.command {
-            Command::Serve { bind } => assert_eq!(bind, "127.0.0.1:8080".parse().unwrap()),
+            Command::Serve { bind, whatsapp_db } => {
+                assert_eq!(bind, "127.0.0.1:8080".parse().unwrap());
+                assert_eq!(whatsapp_db, DEFAULT_WHATSAPP_SESSION_DB);
+            }
             _ => panic!("expected Serve command"),
         }
     }
